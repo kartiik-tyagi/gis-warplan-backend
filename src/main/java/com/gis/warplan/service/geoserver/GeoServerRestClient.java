@@ -111,15 +111,17 @@ public class GeoServerRestClient {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("name", text(group, "name"));
         result.put("mode", text(group, "mode"));
+        result.put("title", text(group, "title"));
         List<String> layers = new ArrayList<>();
+        List<Map<String, String>> publishables = new ArrayList<>();
         List<String> styles = new ArrayList<>();
         JsonNode published = group.path("publishables").path("published");
         if (published.isArray()) {
             for (JsonNode item : published) {
-                layers.add(text(item, "name"));
+                addPublished(item, layers, publishables);
             }
         } else if (published.isObject()) {
-            layers.add(text(published, "name"));
+            addPublished(published, layers, publishables);
         }
         JsonNode styleNode = group.path("styles").path("style");
         if (styleNode.isArray()) {
@@ -130,8 +132,28 @@ public class GeoServerRestClient {
             styles.add(styleNode.isTextual() ? styleNode.asText() : text(styleNode, "name"));
         }
         result.put("layers", layers);
+        result.put("publishables", publishables);
         result.put("styles", styles);
         return result;
+    }
+
+    private static void addPublished(JsonNode item, List<String> layers, List<Map<String, String>> publishables) {
+        String memberName = text(item, "name");
+        if (memberName.isBlank()) {
+            return;
+        }
+        String type = text(item, "@type");
+        if (type.isBlank()) {
+            type = text(item, "type");
+        }
+        if (type.isBlank()) {
+            type = "layer";
+        }
+        layers.add(memberName);
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("name", memberName);
+        row.put("type", type);
+        publishables.add(row);
     }
 
     public void putStyleSld(Connection connection, String workspace, String styleName, String sldXml) {

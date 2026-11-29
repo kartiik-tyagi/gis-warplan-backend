@@ -185,7 +185,7 @@ public class GeoServerImportService {
         GisServer server = catalog.getServer(gisServerId);
         Connection connection = connections.connectionFor(server);
         int imported = 0;
-        int skipped = 0;
+        int refreshed = 0;
         List<Long> ids = new ArrayList<>();
         for (ImportGroup request : requests) {
             if (request == null || request.gsName() == null || request.gsName().isBlank()) {
@@ -195,46 +195,159 @@ public class GeoServerImportService {
             String shortName = gsName.contains(":") ? gsName.substring(gsName.indexOf(':') + 1) : gsName;
             String preferredLabel = blank(request.label(), shortName);
             String codeHint = blank(request.code(), codeFrom(shortName));
-            var existing = groups.resolveExisting(gisServerId, codeHint, preferredLabel);
-            if (existing.isPresent()) {
-                skipped++;
-                ids.add(existing.get().getId());
-                continue;
-            }
             boolean transparent = request.transparent() == null || request.transparent();
             boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
             boolean defaultVisible = Boolean.TRUE.equals(request.defaultVisible());
             boolean active = request.active() == null || request.active();
-            Map<String, Object> detail = client.getLayerGroup(connection, server.getWorkspaceDefault(), shortName);
-            @SuppressWarnings("unchecked")
-            List<String> memberNames = (List<String>) detail.getOrDefault("layers", List.of());
-            List<Long> memberIds = new ArrayList<>();
-            int order = 10;
-            for (String memberName : memberNames) {
-                String wms = memberName.contains(":") ? memberName
-                        : (server.getWorkspaceDefault() == null ? memberName
-                                : server.getWorkspaceDefault() + ":" + memberName);
-                final int memberOrder = order;
-                MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog
-                        .createLayer(gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), preferredLabel, wms,
-                                "image/png", transparent, false, memberOrder, defaultVisible, BigDecimal.ONE, null,
-                                null, null, null, active));
-                memberIds.add(layer.getId());
-                order += 10;
-            }
+            List<Long> memberIds = hydrateGroupMembers(server, connection, gisServerId, shortName, preferredLabel,
+                    transparent, defaultVisible, active);
             String qualified = gsName.contains(":") ? gsName
                     : (server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank() ? shortName
                             : server.getWorkspaceDefault() + ":" + shortName);
-            // Catalog-only: the layer group already lives on GeoServer; do not PUT it back
-            // (GeoServer can 500 with "Unable to move …xml to …xml" on same-name updates).
+            var existing = groups.resolveExisting(gisServerId, codeHint, preferredLabel);
+            // Catalog-only: the layer group already lives on GeoServer; do not PUT it back.
             MapLayerGroup group = groups.upsertFromPublish(gisServerId, codeHint, preferredLabel, qualified, memberIds,
                     false);
             groups.applyImportDefaults(group.getId(), transparent, active, defaultVisible, baseLayer);
-            imported++;
+            if (existing.isPresent()) {
+                refreshed++;
+            } else {
+                imported++;
+            }
             ids.add(group.getId());
         }
-        audit.record("IMPORT", "MapLayerGroup", null, "Imported " + imported + " layer groups", Map.of());
-        return Map.of("imported", imported, "skipped", skipped, "groupIds", ids);
+        audit.record("IMPORT", "MapLayerGroup", null,
+                "Imported " + imported + " layer groups (" + refreshed + " refreshed)", Map.of());
+        return Map.of("imported", imported, "skipped", refreshed, "groupIds", ids);
+    }
+
+    /**
+     * Pull GeoServer publishables into {@code map_layer} + group membership. Used by import and repair.
+     */
+    @Transactional
+    public int repairEmptyGroupMembers() {
+        int repaired = 0;
+        for (MapLayerGroup group : groups.list()) {
+            if (groups.membersOf(group.getId()).isEmpty()) {
+                hydrateExistingGroup(group);
+                repaired++;
+            }
+        }
+        return repaired;
+    }
+
+    @Transactional
+    public MapLayerGroup hydrateExistingGroup(MapLayerGroup group) {
+        GisServer server = catalog.getServer(group.getGisServerId());
+        Connection connection = connections.connectionFor(server);
+        String gsName = group.getGsLayerGroupName() == null || group.getGsLayerGroupName().isBlank()
+                ? group.getCode()
+                : group.getGsLayerGroupName();
+        String shortName = gsName.contains(":") ? gsName.substring(gsName.indexOf(':') + 1) : gsName;
+        List<Long> memberIds = hydrateGroupMembers(server, connection, group.getGisServerId(), shortName,
+                group.getLabel(), group.isTransparent(), group.isDefaultVisible(), group.isActive());
+        String qualified = gsName.contains(":") ? gsName
+                : (server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank() ? shortName
+                        : server.getWorkspaceDefault() + ":" + shortName);
+        return groups.upsertFromPublish(group.getGisServerId(), group.getCode(), group.getLabel(), qualified, memberIds,
+                false);
+    }
+
+    private List<Long> hydrateGroupMembers(GisServer server, Connection connection, Long gisServerId, String shortName,
+            String preferredLabel, boolean transparent, boolean defaultVisible, boolean active) {
+        List<Long> memberIds = new ArrayList<>();
+        collectLeafMembers(server, connection, gisServerId, shortName, preferredLabel, transparent, defaultVisible,
+                active, memberIds, new java.util.HashSet<>(), 0);
+        // GeoServer group with no listed publishables: still expose the group WMS as one catalog layer.
+        if (memberIds.isEmpty()) {
+            String wms = qualify(server, shortName);
+            MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
+                    gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), preferredLabel, wms, "image/png", transparent,
+                    false, 10, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
+            memberIds.add(layer.getId());
+        }
+        return memberIds;
+    }
+
+    /**
+     * Flatten GeoServer publishables into catalog layers. Nested {@code layerGroup} entries are expanded
+     * so Map Filters can list real leaf layers; the parent group still keeps its group WMS name for 1-tile draw.
+     */
+    private void collectLeafMembers(GisServer server, Connection connection, Long gisServerId, String shortName,
+            String preferredLabel, boolean transparent, boolean defaultVisible, boolean active, List<Long> memberIds,
+            Set<String> visiting, int depth) {
+        if (depth > 6 || shortName == null || shortName.isBlank()) {
+            return;
+        }
+        String key = shortName.toLowerCase(Locale.ROOT);
+        if (!visiting.add(key)) {
+            return;
+        }
+        Map<String, Object> detail = client.getLayerGroup(connection, server.getWorkspaceDefault(), shortName);
+        String title = detail.get("title") instanceof String titleValue && !titleValue.isBlank()
+                ? titleValue
+                : preferredLabel;
+        @SuppressWarnings("unchecked")
+        List<Map<String, String>> publishables = (List<Map<String, String>>) detail.getOrDefault("publishables",
+                List.of());
+        if (publishables.isEmpty()) {
+            @SuppressWarnings("unchecked")
+            List<String> names = (List<String>) detail.getOrDefault("layers", List.of());
+            for (String name : names) {
+                addLeafLayer(server, gisServerId, name, title, transparent, defaultVisible, active, memberIds);
+            }
+            visiting.remove(key);
+            return;
+        }
+        for (Map<String, String> published : publishables) {
+            if (published == null) {
+                continue;
+            }
+            String name = published.get("name");
+            String type = published.getOrDefault("type", "layer");
+            if (name == null || name.isBlank()) {
+                continue;
+            }
+            if (type.toLowerCase(Locale.ROOT).contains("group")) {
+                String nestedShort = name.contains(":") ? name.substring(name.indexOf(':') + 1) : name;
+                collectLeafMembers(server, connection, gisServerId, nestedShort, nestedShort, transparent,
+                        defaultVisible, active, memberIds, visiting, depth + 1);
+            } else {
+                addLeafLayer(server, gisServerId, name, title, transparent, defaultVisible, active, memberIds);
+            }
+        }
+        visiting.remove(key);
+    }
+
+    private void addLeafLayer(GisServer server, Long gisServerId, String memberName, String groupLabel,
+            boolean transparent, boolean defaultVisible, boolean active, List<Long> memberIds) {
+        if (memberName == null || memberName.isBlank()) {
+            return;
+        }
+        String wms = qualify(server, memberName);
+        int memberOrder = (memberIds.size() + 1) * 10;
+        MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
+                gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), groupLabel, wms, "image/png", transparent, false,
+                memberOrder, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
+        if (!layer.isActive()) {
+            layer.setActive(true);
+            layers.save(layer);
+        }
+        if (!memberIds.contains(layer.getId())) {
+            memberIds.add(layer.getId());
+        }
+    }
+
+    private static String qualify(GisServer server, String name) {
+        if (name == null || name.isBlank()) {
+            return name;
+        }
+        if (name.contains(":")) {
+            return name;
+        }
+        return server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank()
+                ? name
+                : server.getWorkspaceDefault() + ":" + name;
     }
 
     @Transactional
