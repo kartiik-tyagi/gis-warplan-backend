@@ -72,15 +72,15 @@ public class ScenarioController {
 
     @PostMapping("/scenarios")
     public ResponseEntity<ScenarioResponse> create(@Valid @RequestBody ScenarioRequest request) {
-        Scenario scenario = scenarios.createScenario(request.name(), request.generalIdea(), request.openingNarrative(),
-                request.specialIdea());
+        Scenario scenario = scenarios.createScenario(request.name(), request.dateTime(), request.generalIdea(),
+                request.openingNarrative(), request.specialIdea());
         return ResponseEntity.status(HttpStatus.CREATED).body(ScenarioResponse.of(scenario));
     }
 
     @PutMapping("/scenarios/{id}")
     public ScenarioResponse update(@PathVariable Long id, @Valid @RequestBody ScenarioRequest request) {
-        return ScenarioResponse.of(scenarios.updateScenario(id, request.name(), request.generalIdea(),
-                request.openingNarrative(), request.specialIdea()));
+        return ScenarioResponse.of(scenarios.updateScenario(id, request.name(), request.dateTime(),
+                request.generalIdea(), request.openingNarrative(), request.specialIdea()));
     }
 
     @DeleteMapping("/scenarios/{id}")
@@ -177,19 +177,20 @@ public class ScenarioController {
 
     public record ScenarioRequest(
             @NotBlank @Size(max = 160) String name,
+            LocalDateTime dateTime,
             @Size(max = 100000) String generalIdea,
             @Size(max = 100000) String openingNarrative,
             @Size(max = 100000) String specialIdea) {
     }
 
-    public record ScenarioResponse(Long id, String name, String generalIdea, String openingNarrative,
-            String specialIdea, boolean active, String attachedFile, Instant createdAt, Instant updatedAt,
-            Long createdBy) {
+    public record ScenarioResponse(Long id, String name, LocalDateTime dateTime, String generalIdea,
+            String openingNarrative, String specialIdea, boolean active, String attachedFile, Instant createdAt,
+            Instant updatedAt, Long createdBy) {
 
         static ScenarioResponse of(Scenario scenario) {
-            return new ScenarioResponse(scenario.getId(), scenario.getName(), scenario.getGeneralIdea(),
-                    scenario.getOpeningNarrative(), scenario.getSpecialIdea(), scenario.isActive(),
-                    scenario.getAttachedFile(), scenario.getCreatedAt(), scenario.getUpdatedAt(),
+            return new ScenarioResponse(scenario.getId(), scenario.getName(), scenario.getDateTime(),
+                    scenario.getGeneralIdea(), scenario.getOpeningNarrative(), scenario.getSpecialIdea(),
+                    scenario.isActive(), scenario.getAttachedFile(), scenario.getCreatedAt(), scenario.getUpdatedAt(),
                     scenario.getCreatedBy());
         }
     }

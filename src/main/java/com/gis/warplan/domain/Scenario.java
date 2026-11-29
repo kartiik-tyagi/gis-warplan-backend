@@ -1,6 +1,7 @@
 package com.gis.warplan.domain;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -18,6 +19,9 @@ public class Scenario {
 
     @Column(nullable = false, length = 160)
     private String name;
+
+    /** Scenario date and time (exercise clock reference). */
+    private LocalDateTime dateTime;
 
     /** Sanitized HTML rich text (general idea). */
     @Column(columnDefinition = "text")

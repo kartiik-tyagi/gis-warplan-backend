@@ -84,10 +84,11 @@ public class ScenarioService {
     }
 
     @Transactional
-    public Scenario createScenario(String name, String generalIdea, String openingNarrative, String specialIdea) {
+    public Scenario createScenario(String name, LocalDateTime dateTime, String generalIdea, String openingNarrative,
+            String specialIdea) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
         Scenario scenario = new Scenario();
-        applyScenarioFields(scenario, name, generalIdea, openingNarrative, specialIdea);
+        applyScenarioFields(scenario, name, dateTime, generalIdea, openingNarrative, specialIdea);
         access.currentPrincipal().ifPresent(principal -> scenario.setCreatedBy(principal.userId()));
         Scenario saved = scenarios.save(scenario);
         log.info("scenario.created id={} name={}", saved.getId(), saved.getName());
@@ -96,11 +97,11 @@ public class ScenarioService {
     }
 
     @Transactional
-    public Scenario updateScenario(Long id, String name, String generalIdea, String openingNarrative,
-            String specialIdea) {
+    public Scenario updateScenario(Long id, String name, LocalDateTime dateTime, String generalIdea,
+            String openingNarrative, String specialIdea) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
         Scenario scenario = findScenario(id);
-        applyScenarioFields(scenario, name, generalIdea, openingNarrative, specialIdea);
+        applyScenarioFields(scenario, name, dateTime, generalIdea, openingNarrative, specialIdea);
         Scenario saved = scenarios.save(scenario);
         log.info("scenario.updated id={}", saved.getId());
         audit.record("UPDATE", "Scenario", saved.getId(), "Scenario " + saved.getName() + " updated", Map.of());
@@ -320,9 +321,10 @@ public class ScenarioService {
         return cleared;
     }
 
-    private static void applyScenarioFields(Scenario scenario, String name, String generalIdea,
-            String openingNarrative, String specialIdea) {
+    private static void applyScenarioFields(Scenario scenario, String name, LocalDateTime dateTime,
+            String generalIdea, String openingNarrative, String specialIdea) {
         scenario.setName(name.trim());
+        scenario.setDateTime(dateTime);
         scenario.setGeneralIdea(blankToNull(generalIdea));
         scenario.setOpeningNarrative(blankToNull(openingNarrative));
         scenario.setSpecialIdea(blankToNull(specialIdea));
