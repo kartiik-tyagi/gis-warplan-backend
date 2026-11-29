@@ -28,6 +28,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class GeoServerRestClient {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration UPLOAD_TIMEOUT = Duration.ofMinutes(30);
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ObjectMapper mapper;
@@ -163,29 +164,38 @@ public class GeoServerRestClient {
     public void uploadShapefileZip(Connection connection, String workspace, String storeName, Path zipFile,
             boolean configureAll) throws IOException {
         ensureWorkspace(connection, workspace);
-        byte[] bytes = Files.readAllBytes(zipFile);
         String configure = configureAll ? "all" : "first";
         String path = "/workspaces/" + enc(workspace) + "/datastores/" + enc(storeName) + "/file.shp?configure="
                 + configure;
-        exchange(connection, "PUT", path, "application/zip", bytes, 201, 200);
+        exchangeFile(connection, "PUT", path, "application/zip", zipFile, 201, 200);
     }
 
     public void uploadGeoJson(Connection connection, String workspace, String storeName, Path geoJsonFile)
             throws IOException {
         ensureWorkspace(connection, workspace);
-        byte[] bytes = Files.readAllBytes(geoJsonFile);
         String path = "/workspaces/" + enc(workspace) + "/datastores/" + enc(storeName)
                 + "/file.geojson?configure=first";
-        exchange(connection, "PUT", path, "application/json", bytes, 201, 200);
+        exchangeFile(connection, "PUT", path, "application/json", geoJsonFile, 201, 200);
     }
 
     public void uploadGeoTiff(Connection connection, String workspace, String storeName, Path tiffFile)
             throws IOException {
         ensureWorkspace(connection, workspace);
-        byte[] bytes = Files.readAllBytes(tiffFile);
         String path = "/workspaces/" + enc(workspace) + "/coveragestores/" + enc(storeName)
                 + "/file.geotiff?configure=first";
-        exchange(connection, "PUT", path, "image/tiff", bytes, 201, 200);
+        exchangeFile(connection, "PUT", path, "image/tiff", tiffFile, 201, 200);
+    }
+
+    /**
+     * Publish a DTED cell (.dt0 / .dt1 / .dt2) via GeoServer coverage store.
+     * Requires the DTED coverage format on the GeoServer instance.
+     */
+    public void uploadDted(Connection connection, String workspace, String storeName, Path dtedFile)
+            throws IOException {
+        ensureWorkspace(connection, workspace);
+        String path = "/workspaces/" + enc(workspace) + "/coveragestores/" + enc(storeName)
+                + "/file.dted?configure=first";
+        exchangeFile(connection, "PUT", path, "application/octet-stream", dtedFile, 201, 200);
     }
 
     public void ensurePostgisDatastore(Connection connection, String workspace, String storeName, String host, int port,
@@ -298,21 +308,33 @@ public class GeoServerRestClient {
 
     private HttpResponse<String> exchange(Connection connection, String method, String path, String contentType,
             byte[] body, int... okStatuses) {
+        HttpRequest.BodyPublisher publisher = body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofByteArray(body);
+        return exchange(connection, method, path, contentType, publisher, TIMEOUT, okStatuses);
+    }
+
+    private HttpResponse<String> exchangeFile(Connection connection, String method, String path, String contentType,
+            Path file, int... okStatuses) throws IOException {
+        if (file == null || !Files.exists(file)) {
+            throw new GeoServerException("Upload file is missing.", 400);
+        }
+        return exchange(connection, method, path, contentType, HttpRequest.BodyPublishers.ofFile(file), UPLOAD_TIMEOUT,
+                okStatuses);
+    }
+
+    private HttpResponse<String> exchange(Connection connection, String method, String path, String contentType,
+            HttpRequest.BodyPublisher publisher, Duration timeout, int... okStatuses) {
         if (connection == null || connection.base().isBlank()) {
             throw new GeoServerException("GeoServer REST URL is not configured.", 400);
         }
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(connection.base() + path))
-                    .timeout(TIMEOUT)
+                    .timeout(timeout)
                     .header("Accept", "application/json")
-                    .header("Authorization", connection.authHeader());
-            if (body != null) {
-                builder.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
-                if (contentType != null) {
-                    builder.header("Content-Type", contentType);
-                }
-            } else {
-                builder.method(method, HttpRequest.BodyPublishers.noBody());
+                    .header("Authorization", connection.authHeader())
+                    .method(method, publisher);
+            if (contentType != null) {
+                builder.header("Content-Type", contentType);
             }
             HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
             int status = response.statusCode();

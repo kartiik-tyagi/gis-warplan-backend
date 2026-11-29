@@ -65,7 +65,8 @@ public class MapLayerGroupService {
 
     @Transactional
     public MapLayerGroup create(Long gisServerId, String code, String label, String gsLayerGroupName, Integer sortOrder,
-            Boolean defaultVisible, Boolean active, List<MemberInput> memberInputs, boolean syncToGeoServer) {
+            Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer,
+            List<MemberInput> memberInputs, boolean syncToGeoServer) {
         catalog.getServer(gisServerId);
         String trimmed = requireCode(code);
         if (groups.findByCodeIgnoreCase(trimmed).isPresent()) {
@@ -76,7 +77,8 @@ public class MapLayerGroupService {
             throw new ConflictException("A layer group with this name already exists for this server.");
         }
         MapLayerGroup group = new MapLayerGroup();
-        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active);
+        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
+                baseLayer);
         MapLayerGroup saved = groups.save(group);
         replaceMembers(saved, memberInputs);
         if (syncToGeoServer) {
@@ -88,8 +90,8 @@ public class MapLayerGroupService {
 
     @Transactional
     public MapLayerGroup update(Long id, Long gisServerId, String code, String label, String gsLayerGroupName,
-            Integer sortOrder, Boolean defaultVisible, Boolean active, List<MemberInput> memberInputs,
-            boolean syncToGeoServer) {
+            Integer sortOrder, Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer,
+            List<MemberInput> memberInputs, boolean syncToGeoServer) {
         MapLayerGroup group = get(id);
         catalog.getServer(gisServerId);
         String trimmed = requireCode(code);
@@ -103,7 +105,8 @@ public class MapLayerGroupService {
                         throw new ConflictException("A layer group with this name already exists for this server.");
                     });
         }
-        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active);
+        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
+                baseLayer);
         MapLayerGroup saved = groups.save(group);
         if (memberInputs != null) {
             replaceMembers(saved, memberInputs);
@@ -144,7 +147,8 @@ public class MapLayerGroupService {
                 ? (group.getLabel() == null || group.getLabel().isBlank() ? code : group.getLabel())
                 : label.trim();
         apply(group, gisServerId, code, resolvedLabel, gsLayerGroupName,
-                creating ? 100 : group.getSortOrder(), creating ? false : group.isDefaultVisible(), true);
+                creating ? 100 : group.getSortOrder(), creating ? false : group.isDefaultVisible(), true,
+                creating ? true : group.isTransparent(), creating ? false : group.isBaseLayer());
         MapLayerGroup saved = groups.save(group);
         List<MemberInput> inputs = new ArrayList<>();
         int order = 10;
@@ -182,7 +186,7 @@ public class MapLayerGroupService {
         MapLayerGroup group = resolveExisting(gisServerId, trimmed, trimmed).orElseGet(MapLayerGroup::new);
         boolean creating = group.getId() == null;
         if (creating) {
-            apply(group, gisServerId, uniqueCode(slug(trimmed)), trimmed, null, 100, false, true);
+            apply(group, gisServerId, uniqueCode(slug(trimmed)), trimmed, null, 100, false, true, true, false);
             group = groups.save(group);
         }
         List<MapLayerGroupMember> current = membersOf(group.getId());
@@ -297,7 +301,7 @@ public class MapLayerGroupService {
     }
 
     private void apply(MapLayerGroup group, Long gisServerId, String code, String label, String gsLayerGroupName,
-            Integer sortOrder, Boolean defaultVisible, Boolean active) {
+            Integer sortOrder, Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer) {
         if (label == null || label.isBlank()) {
             throw new BadRequestException("Label is required.");
         }
@@ -307,7 +311,29 @@ public class MapLayerGroupService {
         group.setGsLayerGroupName(blankToNull(gsLayerGroupName));
         group.setSortOrder(sortOrder == null ? 100 : sortOrder);
         group.setDefaultVisible(Boolean.TRUE.equals(defaultVisible));
+        group.setTransparent(transparent == null || transparent);
+        group.setBaseLayer(Boolean.TRUE.equals(baseLayer));
         group.setActive(active == null || active);
+    }
+
+    /** Apply import-time defaults onto an existing group without changing members. */
+    @Transactional
+    public MapLayerGroup applyImportDefaults(Long groupId, Boolean transparent, Boolean active, Boolean defaultVisible,
+            Boolean baseLayer) {
+        MapLayerGroup group = get(groupId);
+        if (transparent != null) {
+            group.setTransparent(transparent);
+        }
+        if (active != null) {
+            group.setActive(active);
+        }
+        if (defaultVisible != null) {
+            group.setDefaultVisible(defaultVisible);
+        }
+        if (baseLayer != null) {
+            group.setBaseLayer(baseLayer);
+        }
+        return groups.save(group);
     }
 
     private static String stripWorkspace(String name) {

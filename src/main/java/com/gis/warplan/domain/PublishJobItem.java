@@ -25,6 +25,7 @@ public class PublishJobItem {
     public static final String SHAPEFILE_ZIP = "SHAPEFILE_ZIP";
     public static final String GEOJSON = "GEOJSON";
     public static final String GEOTIFF = "GEOTIFF";
+    public static final String DTED = "DTED";
     public static final String POSTGIS_TABLE = "POSTGIS_TABLE";
 
     @Id

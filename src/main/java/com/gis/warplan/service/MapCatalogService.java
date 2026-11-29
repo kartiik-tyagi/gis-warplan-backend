@@ -66,7 +66,7 @@ public class MapCatalogService {
                 wms = members.stream().map(GroupMemberConfig::wmsLayers).reduce((a, b) -> a + "," + b).orElse("");
             }
             return new GroupConfig(group.getId(), group.getCode(), group.getLabel(), wms, group.getSortOrder(),
-                    group.isDefaultVisible(), members);
+                    group.isDefaultVisible(), group.isTransparent(), group.isBaseLayer(), members);
         }).toList();
         return new MapConfigSnapshot(server, active, view, groups);
     }
@@ -181,6 +181,71 @@ public class MapCatalogService {
         groupMembers.deleteByMapLayerId(id);
         layers.delete(layer);
         audit.record("DELETE", "MapLayer", id, "Map layer " + layer.getCode() + " deleted", Map.of());
+    }
+
+    /**
+     * Patch only shared display/catalog fields across many layers.
+     * Identity fields (code, label, wmsLayers, gisServerId) are never changed here.
+     * Null patch values mean “leave unchanged”; {@code clearGroupName} clears the group.
+     */
+    @Transactional
+    public int bulkUpdateLayers(List<Long> ids, Boolean transparent, Boolean baseLayer, Boolean defaultVisible,
+            Boolean active, Boolean setGroupName, String groupName) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BadRequestException("Select at least one layer.");
+        }
+        boolean any = transparent != null || baseLayer != null || defaultVisible != null || active != null
+                || Boolean.TRUE.equals(setGroupName);
+        if (!any) {
+            throw new BadRequestException("Choose at least one property to change.");
+        }
+        int updated = 0;
+        for (Long id : ids) {
+            if (id == null) {
+                continue;
+            }
+            MapLayer layer = layers.findById(id).orElse(null);
+            if (layer == null) {
+                continue;
+            }
+            if (transparent != null) {
+                layer.setTransparent(transparent);
+            }
+            if (baseLayer != null) {
+                layer.setBaseLayer(baseLayer);
+            }
+            if (defaultVisible != null) {
+                layer.setDefaultVisible(defaultVisible);
+            }
+            if (active != null) {
+                layer.setActive(active);
+            }
+            if (Boolean.TRUE.equals(setGroupName)) {
+                layer.setGroupName(blankToNull(groupName));
+            }
+            layers.save(layer);
+            updated++;
+        }
+        audit.record("UPDATE", "MapLayer", null, "Bulk updated " + updated + " map layer(s)", Map.of("count", updated));
+        return updated;
+    }
+
+    @Transactional
+    public int bulkDeleteLayers(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BadRequestException("Select at least one layer.");
+        }
+        int deleted = 0;
+        for (Long id : ids) {
+            if (id == null || !layers.existsById(id)) {
+                continue;
+            }
+            groupMembers.deleteByMapLayerId(id);
+            layers.deleteById(id);
+            deleted++;
+        }
+        audit.record("DELETE", "MapLayer", null, "Bulk deleted " + deleted + " map layer(s)", Map.of("count", deleted));
+        return deleted;
     }
 
     @Transactional(readOnly = true)
@@ -328,7 +393,7 @@ public class MapCatalogService {
     }
 
     public record GroupConfig(Long id, String code, String label, String wmsLayers, int sortOrder,
-            boolean defaultVisible, List<GroupMemberConfig> members) {
+            boolean defaultVisible, boolean transparent, boolean baseLayer, List<GroupMemberConfig> members) {
     }
 
     public record MapConfigSnapshot(GisServer server, List<MapLayer> layers, MapViewDefaults view,

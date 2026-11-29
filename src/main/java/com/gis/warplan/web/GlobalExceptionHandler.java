@@ -122,14 +122,30 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataAccessException.class)
     public ResponseEntity<ApiError> unavailable(DataAccessException exception) {
+        Throwable cause = exception.getMostSpecificCause();
+        String detail = cause == null || cause.getMessage() == null ? "" : cause.getMessage();
+        if (isSchemaMismatch(detail)) {
+            log.error("Database schema is out of date: {}", detail);
+            return respond(HttpStatus.SERVICE_UNAVAILABLE, "SCHEMA",
+                    "The database schema is out of date. Restart the application server so missing columns can be added, then sign in again.",
+                    Map.of());
+        }
         log.error("Database request failed", exception);
-        return respond(HttpStatus.SERVICE_UNAVAILABLE, "UNAVAILABLE", "The service is temporarily unavailable.", Map.of());
+        return respond(HttpStatus.SERVICE_UNAVAILABLE, "UNAVAILABLE",
+                "The database is temporarily unavailable. Try again in a moment.", Map.of());
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> unexpected(Exception exception) {
         log.error("Request failed", exception);
         return respond(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL", GENERIC, Map.of());
+    }
+
+    private static boolean isSchemaMismatch(String detail) {
+        String lower = detail.toLowerCase();
+        return lower.contains("does not exist")
+                || lower.contains("undefined column")
+                || lower.contains("unknown column");
     }
 
     private ResponseEntity<ApiError> respond(HttpStatus status, String code, String message, Map<String, String> fields) {

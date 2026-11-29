@@ -3,6 +3,7 @@ package com.gis.warplan.web;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,6 +28,7 @@ import com.gis.warplan.service.MapCatalogService.MapConfigSnapshot;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
@@ -125,6 +127,21 @@ public class MapController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/layers/bulk-update")
+    public Map<String, Object> bulkUpdateLayers(@Valid @RequestBody BulkLayerUpdateRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        int updated = catalog.bulkUpdateLayers(request.ids(), request.transparent(), request.baseLayer(),
+                request.defaultVisible(), request.active(), request.setGroupName(), request.groupName());
+        return Map.of("updated", updated);
+    }
+
+    @PostMapping("/layers/bulk-delete")
+    public Map<String, Object> bulkDeleteLayers(@Valid @RequestBody BulkLayerIdsRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        int deleted = catalog.bulkDeleteLayers(request.ids());
+        return Map.of("deleted", deleted);
+    }
+
     @GetMapping("/elevation")
     public ElevationResponse elevation(@RequestParam("latitude") double latitude, @RequestParam("longitude") double longitude) {
         access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
@@ -206,10 +223,10 @@ public class MapController {
     }
 
     public record GroupResponse(Long id, String code, String label, String wmsLayers, int sortOrder,
-            boolean defaultVisible, List<GroupMemberResponse> members) {
+            boolean defaultVisible, boolean transparent, boolean baseLayer, List<GroupMemberResponse> members) {
         static GroupResponse of(MapCatalogService.GroupConfig group) {
             return new GroupResponse(group.id(), group.code(), group.label(), group.wmsLayers(), group.sortOrder(),
-                    group.defaultVisible(),
+                    group.defaultVisible(), group.transparent(), group.baseLayer(),
                     group.members().stream().map(GroupMemberResponse::of).toList());
         }
     }
@@ -256,6 +273,17 @@ public class MapController {
                     layer.getMinZoom(), layer.getMaxZoom(), layer.getCqlFilter(), layer.getAttribution(),
                     layer.isActive(), layer.getCreatedAt(), layer.getUpdatedAt());
         }
+    }
+
+    public record BulkLayerIdsRequest(@NotEmpty List<Long> ids) {
+    }
+
+    /**
+     * Only common/shared fields. Null means leave unchanged.
+     * {@code setGroupName=true} applies {@code groupName} (blank clears the group).
+     */
+    public record BulkLayerUpdateRequest(@NotEmpty List<Long> ids, Boolean transparent, Boolean baseLayer,
+            Boolean defaultVisible, Boolean active, Boolean setGroupName, @Size(max = 80) String groupName) {
     }
 
     public record MapViewDefaultsResponse(Long id, double centerLon, double centerLat, int zoom, int minZoom,

@@ -55,7 +55,8 @@ warplan:
   publish:
     staging-root: publish-staging
     max-items-per-job: 100
-    max-file-bytes: 104857600
+    # 512 MiB — large rasters / DTED; streamed to GeoServer, then staging deleted
+    max-file-bytes: 536870912
     worker-concurrency: 3
 
 logging:

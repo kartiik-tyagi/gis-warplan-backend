@@ -119,16 +119,41 @@ public class GeoServerImportService {
             if (existing.isPresent()) {
                 skipped++;
                 layer = existing.get();
+                boolean dirty = false;
                 if (request.groupCode() != null && !request.groupCode().isBlank()) {
                     layer.setGroupName(request.groupCode().trim());
+                    dirty = true;
+                }
+                if (request.transparent() != null) {
+                    layer.setTransparent(request.transparent());
+                    dirty = true;
+                }
+                if (request.baseLayer() != null) {
+                    layer.setBaseLayer(request.baseLayer());
+                    dirty = true;
+                }
+                if (request.defaultVisible() != null) {
+                    layer.setDefaultVisible(request.defaultVisible());
+                    dirty = true;
+                }
+                if (request.active() != null) {
+                    layer.setActive(request.active());
+                    dirty = true;
+                }
+                if (dirty) {
                     layers.save(layer);
                 }
             } else {
                 String code = blank(request.code(), codeFrom(wms));
                 String label = blank(request.label(), shortName(wms));
                 String groupName = blank(request.groupCode(), null);
+                boolean transparent = request.transparent() == null || request.transparent();
+                boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
+                boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
+                boolean active = request.active() == null || request.active();
                 layer = catalog.createLayer(gisServerId, uniqueCode(code), label, groupName, wms,
-                        "image/png", true, false, 100, false, BigDecimal.ONE, null, null, null, null, true);
+                        "image/png", transparent, baseLayer, 100, defaultVisible, BigDecimal.ONE, null, null, null,
+                        null, active);
                 imported++;
             }
             ids.add(layer.getId());
@@ -176,6 +201,10 @@ public class GeoServerImportService {
                 ids.add(existing.get().getId());
                 continue;
             }
+            boolean transparent = request.transparent() == null || request.transparent();
+            boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
+            boolean defaultVisible = Boolean.TRUE.equals(request.defaultVisible());
+            boolean active = request.active() == null || request.active();
             Map<String, Object> detail = client.getLayerGroup(connection, server.getWorkspaceDefault(), shortName);
             @SuppressWarnings("unchecked")
             List<String> memberNames = (List<String>) detail.getOrDefault("layers", List.of());
@@ -188,8 +217,8 @@ public class GeoServerImportService {
                 final int memberOrder = order;
                 MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog
                         .createLayer(gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), preferredLabel, wms,
-                                "image/png", true, false, memberOrder, false, BigDecimal.ONE, null, null, null, null,
-                                true));
+                                "image/png", transparent, false, memberOrder, defaultVisible, BigDecimal.ONE, null,
+                                null, null, null, active));
                 memberIds.add(layer.getId());
                 order += 10;
             }
@@ -200,6 +229,7 @@ public class GeoServerImportService {
             // (GeoServer can 500 with "Unable to move …xml to …xml" on same-name updates).
             MapLayerGroup group = groups.upsertFromPublish(gisServerId, codeHint, preferredLabel, qualified, memberIds,
                     false);
+            groups.applyImportDefaults(group.getId(), transparent, active, defaultVisible, baseLayer);
             imported++;
             ids.add(group.getId());
         }
@@ -261,9 +291,11 @@ public class GeoServerImportService {
         return "";
     }
 
-    public record ImportLayer(String wmsLayers, String code, String label, String groupCode) {
+    public record ImportLayer(String wmsLayers, String code, String label, String groupCode, Boolean transparent,
+            Boolean active, Boolean defaultVisible, Boolean baseLayer) {
     }
 
-    public record ImportGroup(String gsName, String code, String label) {
+    public record ImportGroup(String gsName, String code, String label, Boolean transparent, Boolean active,
+            Boolean defaultVisible, Boolean baseLayer) {
     }
 }

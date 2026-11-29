@@ -116,7 +116,8 @@ public class GeoServerCatalogController {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         MapLayerGroup group = groups.create(request.gisServerId(), request.code(), request.label(),
                 request.gsLayerGroupName(), request.sortOrder(), request.defaultVisible(), request.active(),
-                toMembers(request.members()), Boolean.TRUE.equals(request.syncToGeoServer()));
+                request.transparent(), request.baseLayer(), toMembers(request.members()),
+                Boolean.TRUE.equals(request.syncToGeoServer()));
         return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(group));
     }
 
@@ -125,7 +126,8 @@ public class GeoServerCatalogController {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         MapLayerGroup group = groups.update(id, request.gisServerId(), request.code(), request.label(),
                 request.gsLayerGroupName(), request.sortOrder(), request.defaultVisible(), request.active(),
-                toMembers(request.members()), Boolean.TRUE.equals(request.syncToGeoServer()));
+                request.transparent(), request.baseLayer(), toMembers(request.members()),
+                Boolean.TRUE.equals(request.syncToGeoServer()));
         return toResponse(group);
     }
 
@@ -165,7 +167,8 @@ public class GeoServerCatalogController {
         }).toList();
         return new LayerGroupResponse(group.getId(), group.getGisServerId(), group.getCode(), group.getLabel(),
                 group.getGsLayerGroupName(), group.getSortOrder(), group.isDefaultVisible(), group.isActive(),
-                group.getCreatedAt(), group.getUpdatedAt(), memberResponses);
+                group.isTransparent(), group.isBaseLayer(), group.getCreatedAt(), group.getUpdatedAt(),
+                memberResponses);
     }
 
     private static List<MemberInput> toMembers(List<MemberRequest> members) {
@@ -186,7 +189,8 @@ public class GeoServerCatalogController {
 
     public record LayerGroupRequest(@NotNull Long gisServerId, @NotBlank @Size(max = 64) String code,
             @NotBlank @Size(max = 120) String label, @Size(max = 255) String gsLayerGroupName, Integer sortOrder,
-            Boolean defaultVisible, Boolean active, Boolean syncToGeoServer, List<MemberRequest> members) {
+            Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer, Boolean syncToGeoServer,
+            List<MemberRequest> members) {
     }
 
     public record LayerGroupMemberResponse(Long id, Long mapLayerId, String layerCode, String layerLabel,
@@ -194,8 +198,8 @@ public class GeoServerCatalogController {
     }
 
     public record LayerGroupResponse(Long id, Long gisServerId, String code, String label, String gsLayerGroupName,
-            int sortOrder, boolean defaultVisible, boolean active, Instant createdAt, Instant updatedAt,
-            List<LayerGroupMemberResponse> members) {
+            int sortOrder, boolean defaultVisible, boolean active, boolean transparent, boolean baseLayer,
+            Instant createdAt, Instant updatedAt, List<LayerGroupMemberResponse> members) {
     }
 
     public record StyleUploadRequest(@NotNull Long gisServerId, @NotBlank String name, String workspace,

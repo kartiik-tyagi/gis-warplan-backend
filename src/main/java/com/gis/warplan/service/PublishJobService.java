@@ -313,6 +313,9 @@ public class PublishJobService {
         if (lower.endsWith(".tif") || lower.endsWith(".tiff")) {
             return PublishJobItem.GEOTIFF;
         }
+        if (lower.endsWith(".dt0") || lower.endsWith(".dt1") || lower.endsWith(".dt2") || lower.endsWith(".dted")) {
+            return PublishJobItem.DTED;
+        }
         throw new BadRequestException("Unsupported or unknown source type for " + fileName);
     }
 

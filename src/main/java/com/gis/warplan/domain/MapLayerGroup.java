@@ -35,6 +35,12 @@ public class MapLayerGroup {
     private boolean defaultVisible = false;
 
     @Column(nullable = false)
+    private boolean transparent = true;
+
+    @Column(nullable = false)
+    private boolean baseLayer = false;
+
+    @Column(nullable = false)
     private boolean active = true;
 
     @Column(nullable = false)

@@ -1,11 +1,14 @@
 package com.gis.warplan.service;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -107,6 +110,7 @@ public class PublishJobWorker {
                     item.setErrorMessage("Layer already exists on GeoServer; skipped.");
                     item.setGsLayerName(qualified);
                     items.save(item);
+                    cleanupStaged(item);
                     return;
                 }
                 if (PublishJob.POLICY_RENAME.equals(job.getOverwritePolicy())) {
@@ -138,6 +142,12 @@ public class PublishJobWorker {
                         throw new GeoServerException("Staged GeoTIFF is missing.", 400);
                     }
                     client.uploadGeoTiff(connection, job.getWorkspace(), target, staged);
+                }
+                case PublishJobItem.DTED -> {
+                    if (staged == null || !Files.exists(staged)) {
+                        throw new GeoServerException("Staged DTED file is missing.", 400);
+                    }
+                    client.uploadDted(connection, job.getWorkspace(), target, staged);
                 }
                 case PublishJobItem.POSTGIS_TABLE -> {
                     item.setStatus(PublishJobItem.PUBLISHING);
@@ -172,17 +182,74 @@ public class PublishJobWorker {
             item.setErrorMessage(null);
             items.save(item);
             maybeFinalizeGroup(job, item);
-            if (staged != null) {
-                try {
-                    Files.deleteIfExists(staged);
-                } catch (Exception ignored) {
-                    // best effort
-                }
-            }
+            cleanupStaged(item);
         } catch (GeoServerException ex) {
             handleFailure(item, ex, ex.isRetryable());
         } catch (Exception ex) {
             handleFailure(item, ex, false);
+        }
+    }
+
+    /** Delete staged upload bytes once GeoServer has them (or the item was skipped). */
+    private void cleanupStaged(PublishJobItem item) {
+        if (item.getStagedPath() == null || item.getStagedPath().isBlank()) {
+            return;
+        }
+        try {
+            Path staged = Path.of(item.getStagedPath());
+            Files.deleteIfExists(staged);
+            Path parent = staged.getParent();
+            if (parent != null && parent.getFileName() != null
+                    && parent.getFileName().toString().startsWith("job-")) {
+                try (Stream<Path> stream = Files.list(parent)) {
+                    if (stream.findAny().isEmpty()) {
+                        Files.deleteIfExists(parent);
+                    }
+                }
+            }
+            item.setStagedPath(null);
+            items.save(item);
+        } catch (Exception ex) {
+            log.warn("Could not clean staging for publish item {}: {}", item.getId(), ex.getMessage());
+        }
+    }
+
+    private void cleanupJobStaging(Long jobId) {
+        for (PublishJobItem item : items.findByJobIdOrderBySortOrderAscIdAsc(jobId)) {
+            if (item.getStagedPath() != null && !item.getStagedPath().isBlank()) {
+                cleanupStaged(item);
+            }
+        }
+        Path root = Path.of(properties.getPublish().getStagingRoot()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(root)) {
+            return;
+        }
+        try (Stream<Path> dirs = Files.list(root)) {
+            dirs.filter(path -> path.getFileName() != null && path.getFileName().toString().startsWith("job-" + jobId + "-"))
+                    .forEach(dir -> {
+                        try {
+                            deleteRecursive(dir);
+                        } catch (IOException ex) {
+                            log.warn("Could not remove staging dir {}: {}", dir, ex.getMessage());
+                        }
+                    });
+        } catch (IOException ex) {
+            log.warn("Could not scan staging root for job {}: {}", jobId, ex.getMessage());
+        }
+    }
+
+    private static void deleteRecursive(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(root)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // best effort
+                }
+            });
         }
     }
 
@@ -219,10 +286,13 @@ public class PublishJobWorker {
     private String uniqueCode(String base) {
         String code = base;
         int i = 2;
-        while (catalog.listLayers().stream().anyMatch(layer -> layer.getCode().equals(code))) {
+        while (true) {
+            String candidate = code;
+            if (catalog.listLayers().stream().noneMatch(layer -> layer.getCode().equals(candidate))) {
+                return candidate;
+            }
             code = base + "-" + i++;
         }
-        return code;
     }
 
     private String uniqueName(Connection connection, String workspace, String base) {
@@ -289,5 +359,6 @@ public class PublishJobWorker {
             job.setMessage("Completed.");
         }
         jobs.save(job);
+        cleanupJobStaging(jobId);
     }
 }
