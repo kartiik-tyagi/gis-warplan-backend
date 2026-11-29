@@ -147,6 +147,21 @@ public final class EnumEntities {
     }
 
     @Entity
+    @Table(name = "enum_aircraft_category")
+    public static class AircraftCategory extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_aircraft_sub_type")
+    public static class AircraftSubType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_aircraft_role")
+    public static class AircraftRole extends PlainEnum {
+    }
+
+    @Entity
     @Table(name = "enum_naval_unit_status")
     public static class NavalUnitStatus extends PlainEnum {
     }

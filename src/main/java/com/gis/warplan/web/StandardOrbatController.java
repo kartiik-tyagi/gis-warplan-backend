@@ -49,7 +49,8 @@ public class StandardOrbatController {
                 request.version()));
     }
 
-    public record StandardOrbatRequest(@NotNull Map<String, Object> orbatJson, Map<String, Object> metadata,
+    /** {@code orbatJson} may be null to update only metadata (e.g. Air Standard Data) without re-validating nodes. */
+    public record StandardOrbatRequest(Map<String, Object> orbatJson, Map<String, Object> metadata,
             @NotNull Long version) {
     }
 
