@@ -32,11 +32,12 @@ import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.ThemeRepository;
 import com.gis.warplan.service.EnumCatalogService;
 import com.gis.warplan.service.IconService;
-import com.gis.warplan.service.MapCatalogSeedService;
 
 /**
- * Idempotent seed of themes, functionalities, roles, APEX, map catalog and starter icons.
- * Existing theme rows are never overwritten so user edits to configJson stay intact.
+ * Idempotent seed of themes, functionalities, roles, APEX and starter icons.
+ * Map catalog (servers, layers, groups, view defaults) is never seeded — operators
+ * configure GeoServer connections and layers after install. Existing theme rows are
+ * never overwritten so user edits to configJson stay intact.
  * The ADMINISTRATOR role always receives every functionality.
  */
 @Component
@@ -89,7 +90,6 @@ public class DomainSeedRunner implements ApplicationRunner {
     private final SideRepository sides;
     private final PasswordEncoder passwordEncoder;
     private final IconService icons;
-    private final MapCatalogSeedService mapCatalogSeed;
     private final MoonPhaseRepository moonPhases;
     private final EnumCatalogService enums;
     private final ObjectMapper objectMapper;
@@ -97,8 +97,8 @@ public class DomainSeedRunner implements ApplicationRunner {
 
     public DomainSeedRunner(ThemeRepository themes, FunctionalityRepository functionalities, RoleRepository roles,
             AppUserRepository users, SideRepository sides, PasswordEncoder passwordEncoder, IconService icons,
-            MapCatalogSeedService mapCatalogSeed, MoonPhaseRepository moonPhases, EnumCatalogService enums,
-            ObjectMapper objectMapper, TransactionTemplate transaction) {
+            MoonPhaseRepository moonPhases, EnumCatalogService enums, ObjectMapper objectMapper,
+            TransactionTemplate transaction) {
         this.themes = themes;
         this.functionalities = functionalities;
         this.roles = roles;
@@ -106,7 +106,6 @@ public class DomainSeedRunner implements ApplicationRunner {
         this.sides = sides;
         this.passwordEncoder = passwordEncoder;
         this.icons = icons;
-        this.mapCatalogSeed = mapCatalogSeed;
         this.moonPhases = moonPhases;
         this.enums = enums;
         this.objectMapper = objectMapper;
@@ -135,7 +134,6 @@ public class DomainSeedRunner implements ApplicationRunner {
         seedApex(administrator);
         seedMoonPhases();
         enums.seedMissing();
-        mapCatalogSeed.seedIfEmpty();
     }
 
     private void seedMoonPhases() {

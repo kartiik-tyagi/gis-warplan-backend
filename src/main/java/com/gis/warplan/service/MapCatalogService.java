@@ -47,7 +47,7 @@ public class MapCatalogService {
         GisServer server = servers.findFirstByDefaultServerTrueAndEnabledTrueOrderByIdAsc()
                 .or(() -> servers.findFirstByEnabledTrueOrderByIdAsc())
                 .orElse(null);
-        MapViewDefaults view = views.findFirstByOrderByIdAsc().orElse(null);
+        MapViewDefaults view = views.findFirstByOrderByIdAsc().orElseGet(MapCatalogService::blankViewDefaults);
         List<MapLayer> active = layers.findByActiveTrueOrderBySortOrderAscIdAsc();
         List<GroupConfig> groups = layerGroups.findByActiveTrueOrderBySortOrderAscIdAsc().stream().map(group -> {
             List<GroupMemberConfig> members = groupMembers.findByGroupIdOrderBySortOrderAscIdAsc(group.getId()).stream()
@@ -248,9 +248,28 @@ public class MapCatalogService {
         return deleted;
     }
 
+    /**
+     * Returns stored home-view settings, or an unsaved blank default when the catalog
+     * has not been configured yet (fresh install — no map seed).
+     */
     @Transactional(readOnly = true)
     public MapViewDefaults getViewDefaults() {
-        return views.findFirstByOrderByIdAsc().orElseThrow(() -> new NotFoundException("Map view defaults not found."));
+        return views.findFirstByOrderByIdAsc().orElseGet(MapCatalogService::blankViewDefaults);
+    }
+
+    /** In-memory defaults only — not persisted until an administrator saves view defaults. */
+    public static MapViewDefaults blankViewDefaults() {
+        MapViewDefaults view = new MapViewDefaults();
+        view.setBasemapSource("wms");
+        view.setCenterLon(0);
+        view.setCenterLat(0);
+        view.setZoom(2);
+        view.setMinZoom(0);
+        view.setMaxZoom(19);
+        view.setDataCrs("EPSG:4326");
+        view.setViewCrs("EPSG:3857");
+        view.setElevationPositiveUp(true);
+        return view;
     }
 
     @Transactional
