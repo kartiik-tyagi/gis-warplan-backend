@@ -216,4 +216,54 @@ public final class EnumEntities {
     @Table(name = "enum_deploy_type")
     public static class DeployType extends PlainEnum {
     }
+
+    @Entity
+    @Table(name = "enum_force_service")
+    public static class ForceService extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_land_arm_type")
+    public static class LandArmType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_terrain_type")
+    public static class TerrainType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_land_operation_type")
+    public static class LandOperationType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_naval_aircraft_role")
+    public static class NavalAircraftRole extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_naval_helicopter_role")
+    public static class NavalHelicopterRole extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_surface_vessel_type")
+    public static class SurfaceVesselType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_submarine_class_type")
+    public static class SubmarineClassType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_subsurface_system_type")
+    public static class SubsurfaceSystemType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_naval_mine_type")
+    public static class NavalMineType extends PlainEnum {
+    }
 }

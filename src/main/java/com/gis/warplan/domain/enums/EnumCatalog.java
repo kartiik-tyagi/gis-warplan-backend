@@ -74,7 +74,26 @@ public final class EnumCatalog {
             plain("radar-frequency-band", "Radar frequency band", EnumEntities.RadarFrequencyBand.class, "S band", "L band", "VHF band", "VUHF"),
             plain("request-status", "Request status", EnumEntities.RequestStatus.class, "Pending", "Accept", "Reject"),
             plain("land-unit-involved", "Land unit involved", EnumEntities.ScenarioLandUnitInvolvedStatus.class, "Not involved", "Involved"),
-            plain("deploy-type", "Deploy type", EnumEntities.DeployType.class, "SSM", "SAM", "Mines"));
+            plain("deploy-type", "Deploy type", EnumEntities.DeployType.class, "SSM", "SAM", "Mines"),
+            plain("force-service", "Force service", EnumEntities.ForceService.class, "Air", "Land", "Naval"),
+            plain("land-arm-type", "Land arm type", EnumEntities.LandArmType.class, "Infantry", "Mechanised", "Parachute",
+                    "Armoured", "Artillery", "Engineer", "Signals", "Air defence", "Services"),
+            plain("terrain-type", "Terrain type", EnumEntities.TerrainType.class, "Open", "Desert", "Scrub", "Mountain", "Urban",
+                    "Forest", "Other"),
+            plain("land-operation-type", "Land operation type", EnumEntities.LandOperationType.class, "Attack", "Defence", "Delay",
+                    "Withdrawal", "Other"),
+            plain("naval-aircraft-role", "Naval aircraft role", EnumEntities.NavalAircraftRole.class, "Fleet air defence", "Strike",
+                    "ASW", "AEW", "Reconnaissance", "Trainer", "Other"),
+            plain("naval-helicopter-role", "Naval helicopter role", EnumEntities.NavalHelicopterRole.class, "ASW", "ASuW", "SAR",
+                    "Utility", "Assault", "Other"),
+            plain("surface-vessel-type", "Surface vessel type", EnumEntities.SurfaceVesselType.class, "Aircraft carrier", "Destroyer",
+                    "Frigate", "Corvette", "Patrol", "Amphibious", "Auxiliary", "Other"),
+            plain("submarine-class-type", "Submarine class type", EnumEntities.SubmarineClassType.class, "SSN", "SSK", "SSBN", "SSGN",
+                    "Other"),
+            plain("subsurface-system-type", "Sub-surface system type", EnumEntities.SubsurfaceSystemType.class, "Sonar array", "UUV",
+                    "Mine countermeasure", "Surveillance", "Other"),
+            plain("naval-mine-type", "Naval mine type", EnumEntities.NavalMineType.class, "Contact", "Influence", "Moored", "Bottom",
+                    "Drifting", "Other"));
 
     static {
         Set<String> keys = new LinkedHashSet<>();
