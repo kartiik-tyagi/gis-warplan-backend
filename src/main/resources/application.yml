@@ -58,6 +58,9 @@ warplan:
     # 512 MiB — large rasters / DTED; streamed to GeoServer, then staging deleted
     max-file-bytes: 536870912
     worker-concurrency: 3
+  file-editor:
+    root: D:/work/gis-warplan-frontend
+    max-file-bytes: 5242880
 
 logging:
   config: config/gis-warplan.xml

@@ -21,6 +21,7 @@ public class WarplanProperties {
     private final Icons icons = new Icons();
     private final Attachments attachments = new Attachments();
     private final Publish publish = new Publish();
+    private final FileEditor fileEditor = new FileEditor();
 
     public String getApplicationName() {
         return applicationName;
@@ -72,6 +73,10 @@ public class WarplanProperties {
 
     public Publish getPublish() {
         return publish;
+    }
+
+    public FileEditor getFileEditor() {
+        return fileEditor;
     }
 
     public static class Db {
@@ -167,6 +172,27 @@ public class WarplanProperties {
 
         public void setWorkerConcurrency(int workerConcurrency) {
             this.workerConcurrency = workerConcurrency;
+        }
+    }
+
+    public static class FileEditor {
+        private String root = "file-editor-workspace";
+        private long maxFileBytes = 5L * 1024 * 1024;
+
+        public String getRoot() {
+            return root;
+        }
+
+        public void setRoot(String root) {
+            this.root = root == null || root.isBlank() ? "file-editor-workspace" : root.trim();
+        }
+
+        public long getMaxFileBytes() {
+            return maxFileBytes;
+        }
+
+        public void setMaxFileBytes(long maxFileBytes) {
+            this.maxFileBytes = maxFileBytes <= 0 ? 5L * 1024 * 1024 : maxFileBytes;
         }
     }
 }
