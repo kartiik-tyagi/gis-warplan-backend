@@ -59,7 +59,7 @@ warplan:
     max-file-bytes: 536870912
     worker-concurrency: 3
   file-editor:
-    root: D:/work/gis-warplan-frontend
+    root: file-editor-workspace
     max-file-bytes: 5242880
 
 logging:
