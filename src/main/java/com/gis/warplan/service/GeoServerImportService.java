@@ -120,10 +120,6 @@ public class GeoServerImportService {
                 skipped++;
                 layer = existing.get();
                 boolean dirty = false;
-                if (request.groupCode() != null && !request.groupCode().isBlank()) {
-                    layer.setGroupName(request.groupCode().trim());
-                    dirty = true;
-                }
                 if (request.transparent() != null) {
                     layer.setTransparent(request.transparent());
                     dirty = true;
@@ -146,12 +142,12 @@ public class GeoServerImportService {
             } else {
                 String code = blank(request.code(), codeFrom(wms));
                 String label = blank(request.label(), shortName(wms));
-                String groupName = blank(request.groupCode(), null);
                 boolean transparent = request.transparent() == null || request.transparent();
                 boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
                 boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
                 boolean active = request.active() == null || request.active();
-                layer = catalog.createLayer(gisServerId, uniqueCode(code), label, groupName, wms,
+                // groupName is unused — grouping is MapLayerGroup membership only.
+                layer = catalog.createLayer(gisServerId, uniqueCode(code), label, null, wms,
                         "image/png", transparent, baseLayer, 100, defaultVisible, BigDecimal.ONE, null, null, null,
                         null, active);
                 imported++;
@@ -262,7 +258,7 @@ public class GeoServerImportService {
         if (memberIds.isEmpty()) {
             String wms = qualify(server, shortName);
             MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
-                    gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), preferredLabel, wms, "image/png", transparent,
+                    gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent,
                     false, 10, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
             memberIds.add(layer.getId());
         }
@@ -327,7 +323,7 @@ public class GeoServerImportService {
         String wms = qualify(server, memberName);
         int memberOrder = (memberIds.size() + 1) * 10;
         MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
-                gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), groupLabel, wms, "image/png", transparent, false,
+                gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent, false,
                 memberOrder, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
         if (!layer.isActive()) {
             layer.setActive(true);

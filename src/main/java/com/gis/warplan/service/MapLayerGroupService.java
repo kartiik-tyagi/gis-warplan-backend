@@ -157,12 +157,7 @@ public class MapLayerGroupService {
             order += 10;
         }
         replaceMembers(saved, inputs);
-        for (Long layerId : mapLayerIds) {
-            layers.findById(layerId).ifPresent(layer -> {
-                layer.setGroupName(saved.getLabel());
-                layers.save(layer);
-            });
-        }
+        // Membership is the only grouping source of truth — do not mirror into MapLayer.groupName.
         if (syncToGeoServer) {
             syncGroupToGeoServer(saved.getId());
         }
@@ -202,13 +197,7 @@ public class MapLayerGroupService {
             order += 10;
         }
         replaceMembers(group, inputs);
-        MapLayerGroup stored = group;
-        for (Long layerId : ordered) {
-            layers.findById(layerId).ifPresent(layer -> {
-                layer.setGroupName(stored.getLabel());
-                layers.save(layer);
-            });
-        }
+        // Membership is the only grouping source of truth — do not mirror into MapLayer.groupName.
         if (syncToGeoServer) {
             syncGroupToGeoServer(group.getId());
         }

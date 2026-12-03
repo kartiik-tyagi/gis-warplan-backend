@@ -290,12 +290,14 @@ public class MapController {
             int maxZoom, Long defaultGisServerId, String dataCrs, String viewCrs, Long elevationLayerId,
             String elevationAttribute, boolean elevationPositiveUp, Instant createdAt, Instant updatedAt) {
         static MapViewDefaultsResponse of(MapViewDefaults view) {
+            Instant now = Instant.now();
             return new MapViewDefaultsResponse(view.getId(), view.getCenterLon(), view.getCenterLat(), view.getZoom(),
                     view.getMinZoom(), view.getMaxZoom(), view.getDefaultGisServerId(),
                     view.getDataCrs() == null || view.getDataCrs().isBlank() ? "EPSG:4326" : view.getDataCrs(),
                     view.getViewCrs() == null || view.getViewCrs().isBlank() ? "EPSG:3857" : view.getViewCrs(),
                     view.getElevationLayerId(), view.getElevationAttribute(), view.isElevationPositiveUp(),
-                    view.getCreatedAt(), view.getUpdatedAt());
+                    view.getCreatedAt() == null ? now : view.getCreatedAt(),
+                    view.getUpdatedAt() == null ? now : view.getUpdatedAt());
         }
     }
 }

@@ -51,7 +51,6 @@ class ThemeAndMapCatalogTest {
                         "configJson", Map.of("paletteId", "blue", "mode", "dark", "primary", "#00ff00")));
         assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // Restart seed path is not re-run mid-test; assert the user edit stuck on read.
         ResponseEntity<Object> got = call(token, HttpMethod.GET, "/api/v1/themes/" + blueId, null);
         assertThat(got.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map body = (Map) got.getBody();
@@ -60,24 +59,35 @@ class ThemeAndMapCatalogTest {
     }
 
     @Test
-    void mapConfigIsSeededAndLayersCanBeAdded() {
+    void mapCatalogStartsEmptyAndCanBeConfigured() {
         String token = token("APEX", "123");
         ResponseEntity<Object> config = call(token, HttpMethod.GET, "/api/v1/map/config", null);
         assertThat(config.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map body = (Map) config.getBody();
-        Map server = (Map) body.get("server");
-        List<Map> layers = (List<Map>) body.get("layers");
+        assertThat(body.get("server")).isNull();
+        assertThat((List<?>) body.get("layers")).isEmpty();
+        assertThat((List<?>) body.get("groups")).isEmpty();
         Map view = (Map) body.get("view");
-        assertThat(server.get("code")).isEqualTo("local");
-        assertThat(server.get("wmsUrl")).isEqualTo("http://127.0.0.1:8080/geoserver/wms");
-        assertThat(layers).hasSizeGreaterThanOrEqualTo(5);
-        assertThat(layers.stream().anyMatch(layer -> "places".equals(layer.get("code")))).isTrue();
-        assertThat(view.get("centerLon")).isEqualTo(82.0);
+        assertThat(view).isNotNull();
+        assertThat(view.get("centerLon")).isEqualTo(0.0);
+        assertThat(view.get("centerLat")).isEqualTo(0.0);
         assertThat(view.containsKey("osmUrl")).isFalse();
         assertThat(view.containsKey("basemapSource")).isFalse();
 
-        Long serverId = ((Number) server.get("id")).longValue();
         String suffix = UUID.randomUUID().toString().substring(0, 6);
+        Map<String, Object> serverBody = new LinkedHashMap<>();
+        serverBody.put("code", "gs-" + suffix);
+        serverBody.put("name", "GeoServer " + suffix);
+        serverBody.put("wmsUrl", "http://127.0.0.1:8080/geoserver/wms");
+        serverBody.put("wfsUrl", null);
+        serverBody.put("restUrl", "http://127.0.0.1:8080/geoserver/rest");
+        serverBody.put("workspaceDefault", "ne");
+        serverBody.put("enabled", true);
+        serverBody.put("defaultServer", true);
+        ResponseEntity<Object> serverCreated = call(token, HttpMethod.POST, "/api/v1/map/servers", serverBody);
+        assertThat(serverCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        Long serverId = ((Number) ((Map) serverCreated.getBody()).get("id")).longValue();
+
         Map<String, Object> layerBody = new LinkedHashMap<>();
         layerBody.put("gisServerId", serverId);
         layerBody.put("code", "custom-" + suffix);
@@ -87,14 +97,16 @@ class ThemeAndMapCatalogTest {
         layerBody.put("transparent", true);
         layerBody.put("baseLayer", false);
         layerBody.put("sortOrder", 90);
-        layerBody.put("defaultVisible", true);
+        layerBody.put("defaultVisible", false);
         layerBody.put("defaultOpacity", 0.8);
         layerBody.put("active", true);
         ResponseEntity<Object> created = call(token, HttpMethod.POST, "/api/v1/map/layers", layerBody);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         ResponseEntity<Object> refreshed = call(token, HttpMethod.GET, "/api/v1/map/config", null);
-        List<Map> nextLayers = (List<Map>) ((Map) refreshed.getBody()).get("layers");
+        Map refreshedBody = (Map) refreshed.getBody();
+        assertThat(((Map) refreshedBody.get("server")).get("code")).isEqualTo("gs-" + suffix);
+        List<Map> nextLayers = (List<Map>) refreshedBody.get("layers");
         assertThat(nextLayers.stream().anyMatch(layer -> ("custom-" + suffix).equals(layer.get("code")))).isTrue();
     }
 
@@ -103,6 +115,7 @@ class ThemeAndMapCatalogTest {
         String token = token("APEX", "123");
         assertThat(call(token, HttpMethod.GET, "/api/v1/map/layers", null).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(token, HttpMethod.GET, "/api/v1/map/config", null).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(call(token, HttpMethod.GET, "/api/v1/map/view-defaults", null).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     private String token(String name, String password) {

@@ -86,6 +86,10 @@ public class StandardOrbatService {
     }
 
     @Transactional
+    /**
+     * Saves the tree and/or metadata. Pass {@code orbatJson} null to update only metadata (Air Standard Data)
+     * without re-validating ORBAT node fields.
+     */
     public StandardOrbat update(Long sideId, Map<String, Object> orbatJson, Map<String, Object> metadata, Long version) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         side(sideId);
@@ -94,19 +98,26 @@ public class StandardOrbatService {
         if (!Objects.equals(orbat.getVersion(), version)) {
             throw new ConflictException("The standard ORBAT was changed by someone else. Reload and try again.");
         }
-        List<Map<String, Object>> validated = support.validate(orbatJson);
-        syncSideName(sideId, validated);
-        int nodes = validated.size();
-        orbat.setOrbatJson(orbatJson);
-        orbat.setName(side(sideId).getName());
+        if (orbatJson == null && metadata == null) {
+            throw new BadRequestException("Provide orbatJson and/or metadata.");
+        }
+        int nodes = OrbatSupport.nodesOf(orbat.getOrbatJson()).size();
+        if (orbatJson != null) {
+            List<Map<String, Object>> validated = support.validate(orbatJson);
+            syncSideName(sideId, validated);
+            nodes = validated.size();
+            orbat.setOrbatJson(orbatJson);
+            orbat.setName(side(sideId).getName());
+        }
         if (metadata != null) {
             orbat.setMetadata(metadata);
         }
         access.currentPrincipal().ifPresent(principal -> orbat.setUpdatedBy(principal.userId()));
         StandardOrbat saved = orbats.saveAndFlush(orbat);
-        log.info("standard_orbat.updated id={} sideId={} version={}", saved.getId(), sideId, saved.getVersion());
+        log.info("standard_orbat.updated id={} sideId={} version={} metadataOnly={}", saved.getId(), sideId,
+                saved.getVersion(), orbatJson == null);
         audit.record("UPDATE", "StandardOrbat", saved.getId(), "Standard ORBAT saved for side " + sideId,
-                Map.of("sideId", sideId, "nodes", nodes, "version", saved.getVersion()));
+                Map.of("sideId", sideId, "nodes", nodes, "version", saved.getVersion(), "metadataOnly", orbatJson == null));
         return saved;
     }
 
