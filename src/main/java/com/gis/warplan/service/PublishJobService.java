@@ -129,7 +129,8 @@ public class PublishJobService {
 
     @Transactional
     public PublishJob createFileJob(Long gisServerId, String workspace, String overwritePolicy, String defaultCrs,
-            List<ManifestItem> manifest, List<MultipartFile> files) throws IOException {
+            List<ManifestItem> manifest, List<MultipartFile> files, boolean syncGroups, String bboxPolicy,
+            BBoxValues bbox) throws IOException {
         GisServer server = catalog.getServer(gisServerId);
         if (manifest == null || manifest.isEmpty()) {
             throw new BadRequestException("Manifest is required.");
@@ -150,7 +151,8 @@ public class PublishJobService {
                 }
             }
         }
-        PublishJob job = newJob(server, workspace, overwritePolicy, defaultCrs, manifest.size());
+        PublishJob job = newJob(server, workspace, overwritePolicy, defaultCrs, manifest.size(), syncGroups, bboxPolicy,
+                bbox);
         Path jobDir = stagingDir(job.getId());
         Files.createDirectories(jobDir);
         int order = 0;
@@ -202,7 +204,8 @@ public class PublishJobService {
         client.ensurePostgisDatastore(connections.connectionFor(server), workspace, storeName, request.host(),
                 request.port() == null ? 5432 : request.port(), request.database(),
                 blank(request.schema(), "public"), request.username(), request.password());
-        PublishJob job = newJob(server, workspace, request.overwritePolicy(), request.defaultCrs(), request.tables().size());
+        PublishJob job = newJob(server, workspace, request.overwritePolicy(), request.defaultCrs(), request.tables().size(),
+                Boolean.TRUE.equals(request.syncGroups()), request.bboxPolicy(), BBoxValues.from(request));
         int order = 0;
         for (PostgisTableItem table : request.tables()) {
             PublishJobItem item = new PublishJobItem();
@@ -251,6 +254,7 @@ public class PublishJobService {
             item.setStatus(PublishJobItem.QUEUED);
             item.setErrorCode(null);
             item.setErrorMessage(null);
+            item.setResultNote(null);
             items.save(item);
         }
         job.setStatus(PublishJob.QUEUED);
@@ -259,12 +263,18 @@ public class PublishJobService {
         return jobs.save(job);
     }
 
-    private PublishJob newJob(GisServer server, String workspace, String overwritePolicy, String defaultCrs, int total) {
+    private PublishJob newJob(GisServer server, String workspace, String overwritePolicy, String defaultCrs, int total,
+            boolean syncGroups, String bboxPolicy, BBoxValues bbox) {
         PublishJob job = new PublishJob();
         job.setGisServerId(server.getId());
         job.setWorkspace(blank(workspace, server.getWorkspaceDefault(), "ne"));
         job.setOverwritePolicy(normalizePolicy(overwritePolicy));
         job.setDefaultCrs(blank(defaultCrs, "EPSG:4326"));
+        job.setSyncGroups(syncGroups);
+        job.setBboxPolicy(normalizeBbox(bboxPolicy));
+        if (PublishJob.BBOX_MANUAL.equals(job.getBboxPolicy())) {
+            applyManualBounds(job, bbox);
+        }
         job.setStatus(PublishJob.QUEUED);
         job.setTotalItems(total);
         access.currentPrincipal().ifPresent(principal -> job.setCreatedByUserId(principal.userId()));
@@ -344,6 +354,37 @@ public class PublishJobService {
         return value;
     }
 
+    private static void applyManualBounds(PublishJob job, BBoxValues bbox) {
+        if (bbox == null || bbox.nativeMinx() == null || bbox.nativeMiny() == null || bbox.nativeMaxx() == null
+                || bbox.nativeMaxy() == null || bbox.latMinx() == null || bbox.latMiny() == null
+                || bbox.latMaxx() == null || bbox.latMaxy() == null) {
+            throw new BadRequestException(
+                    "Enter all eight bounding box numbers: native min X, min Y, max X, max Y, and lat/lon min X, min Y, max X, max Y.");
+        }
+        if (bbox.nativeMinx() >= bbox.nativeMaxx() || bbox.nativeMiny() >= bbox.nativeMaxy()
+                || bbox.latMinx() >= bbox.latMaxx() || bbox.latMiny() >= bbox.latMaxy()) {
+            throw new BadRequestException(
+                    "Each bounding box min must be smaller than its max. Check native min X/max X, native min Y/max Y, and the lat/lon pair.");
+        }
+        job.setNativeMinx(bbox.nativeMinx());
+        job.setNativeMiny(bbox.nativeMiny());
+        job.setNativeMaxx(bbox.nativeMaxx());
+        job.setNativeMaxy(bbox.nativeMaxy());
+        job.setLatMinx(bbox.latMinx());
+        job.setLatMiny(bbox.latMiny());
+        job.setLatMaxx(bbox.latMaxx());
+        job.setLatMaxy(bbox.latMaxy());
+    }
+
+    private static String normalizeBbox(String policy) {
+        String value = policy == null ? PublishJob.BBOX_SKIP : policy.trim().toUpperCase(Locale.ROOT);
+        if (!PublishJob.BBOX_DATA.equals(value) && !PublishJob.BBOX_CRS.equals(value)
+                && !PublishJob.BBOX_MANUAL.equals(value)) {
+            return PublishJob.BBOX_SKIP;
+        }
+        return value;
+    }
+
     static boolean isTerminal(String status) {
         return PublishJob.COMPLETED.equals(status) || PublishJob.PARTIAL.equals(status)
                 || PublishJob.FAILED.equals(status) || PublishJob.CANCELLED.equals(status);
@@ -380,7 +421,20 @@ public class PublishJobService {
 
     public record PostgisJobRequest(Long gisServerId, String workspace, String overwritePolicy, String defaultCrs,
             String storeName, String host, Integer port, String database, String schema, String username,
-            String password, List<PostgisTableItem> tables) {
+            String password, List<PostgisTableItem> tables, Boolean syncGroups, String bboxPolicy,
+            Double nativeMinx, Double nativeMiny, Double nativeMaxx, Double nativeMaxy, Double latMinx,
+            Double latMiny, Double latMaxx, Double latMaxy) {
+    }
+
+    public record BBoxValues(Double nativeMinx, Double nativeMiny, Double nativeMaxx, Double nativeMaxy,
+            Double latMinx, Double latMiny, Double latMaxx, Double latMaxy) {
+        static BBoxValues from(PostgisJobRequest request) {
+            if (request == null) {
+                return null;
+            }
+            return new BBoxValues(request.nativeMinx(), request.nativeMiny(), request.nativeMaxx(),
+                    request.nativeMaxy(), request.latMinx(), request.latMiny(), request.latMaxx(), request.latMaxy());
+        }
     }
 
     public record PostgisTableItem(String tableName, String targetLayerName, String groupCode, String styleName,

@@ -37,7 +37,30 @@ public class SchemaColumnEnsureRunner implements ApplicationRunner {
                     "ALTER TABLE map_layer_group ADD COLUMN IF NOT EXISTS transparent boolean not null default true");
             statement.executeUpdate(
                     "ALTER TABLE map_layer_group ADD COLUMN IF NOT EXISTS base_layer boolean not null default false");
-            log.info("Ensured map_layer_group.transparent and map_layer_group.base_layer exist");
+            statement.executeUpdate(
+                    "ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS footprint_enabled boolean not null default false");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS footprint_min_zoom integer");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS footprint_max_zoom integer");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS footprint_icon varchar(255)");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS west double precision");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS south double precision");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS east double precision");
+            statement.executeUpdate("ALTER TABLE map_layer ADD COLUMN IF NOT EXISTS north double precision");
+            statement.executeUpdate(
+                    "ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS sync_groups boolean not null default false");
+            statement.executeUpdate(
+                    "ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS bbox_policy varchar(16) not null default 'SKIP'");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS native_minx double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS native_miny double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS native_maxx double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS native_maxy double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS lat_minx double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS lat_miny double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS lat_maxx double precision");
+            statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS lat_maxy double precision");
+            statement.executeUpdate(
+                    "ALTER TABLE publish_job_item ADD COLUMN IF NOT EXISTS result_note varchar(500)");
+            log.info("Ensured publish bounding-box columns exist");
         }
     }
 }

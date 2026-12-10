@@ -59,7 +59,10 @@ public class MapCatalogService {
                         return new GroupMemberConfig(layer.getId(), layer.getCode(), layer.getLabel(),
                                 layer.getWmsLayers(), member.getSortOrder(), member.getStyleName(),
                                 layer.isDefaultVisible(), layer.getDefaultOpacity(), layer.isTransparent(),
-                                layer.isBaseLayer(), layer.getMinZoom(), layer.getMaxZoom());
+                                layer.isBaseLayer(), layer.getMinZoom(), layer.getMaxZoom(),
+                                layer.isFootprintEnabled(), layer.getFootprintMinZoom(), layer.getFootprintMaxZoom(),
+                                layer.getFootprintIcon(), layer.getWest(), layer.getSouth(), layer.getEast(),
+                                layer.getNorth());
                     }).filter(java.util.Objects::nonNull).toList();
             String wms = group.getGsLayerGroupName();
             if (wms == null || wms.isBlank()) {
@@ -372,6 +375,20 @@ public class MapCatalogService {
         layer.setActive(active == null || active);
     }
 
+    @Transactional
+    public MapLayer saveFootprint(MapLayer layer, Boolean footprintEnabled, Integer footprintMinZoom,
+            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
+        layer.setFootprintEnabled(Boolean.TRUE.equals(footprintEnabled));
+        layer.setFootprintMinZoom(footprintMinZoom);
+        layer.setFootprintMaxZoom(footprintMaxZoom);
+        layer.setFootprintIcon(blankToNull(footprintIcon));
+        layer.setWest(west);
+        layer.setSouth(south);
+        layer.setEast(east);
+        layer.setNorth(north);
+        return layers.save(layer);
+    }
+
     private void clearDefaultServers(Long keepId) {
         for (GisServer other : servers.findAll()) {
             if (other.isDefaultServer() && (keepId == null || !other.getId().equals(keepId))) {
@@ -408,7 +425,8 @@ public class MapCatalogService {
 
     public record GroupMemberConfig(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
-            Integer minZoom, Integer maxZoom) {
+            Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
+            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
     }
 
     public record GroupConfig(Long id, String code, String label, String wmsLayers, int sortOrder,

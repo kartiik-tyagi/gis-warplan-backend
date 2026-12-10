@@ -65,7 +65,11 @@ public class PublishController {
         PublishJob job = publish.createFileJob(serverId,
                 envelope.workspace() != null ? envelope.workspace() : workspace,
                 envelope.overwritePolicy() != null ? envelope.overwritePolicy() : overwritePolicy,
-                envelope.defaultCrs() != null ? envelope.defaultCrs() : defaultCrs, items, files);
+                envelope.defaultCrs() != null ? envelope.defaultCrs() : defaultCrs, items, files,
+                Boolean.TRUE.equals(envelope.syncGroups()), envelope.bboxPolicy(),
+                new PublishJobService.BBoxValues(envelope.nativeMinx(), envelope.nativeMiny(), envelope.nativeMaxx(),
+                        envelope.nativeMaxy(), envelope.latMinx(), envelope.latMiny(), envelope.latMaxx(),
+                        envelope.latMaxy()));
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(JobResponse.of(job, publish.listItems(job.getId())));
     }
 
@@ -103,17 +107,18 @@ public class PublishController {
     }
 
     public record ManifestEnvelope(Long gisServerId, String workspace, String overwritePolicy, String defaultCrs,
-            List<ManifestItem> items) {
+            List<ManifestItem> items, Boolean syncGroups, String bboxPolicy, Double nativeMinx, Double nativeMiny,
+            Double nativeMaxx, Double nativeMaxy, Double latMinx, Double latMiny, Double latMaxx, Double latMaxy) {
     }
 
     public record JobItemResponse(Long id, int sortOrder, String sourceType, String sourceFileName, String tableName,
             String targetLayerName, String titleLabel, String groupCode, String styleName, String status, int attempts,
-            String errorCode, String errorMessage, String gsLayerName, Long mapLayerId) {
+            String errorCode, String errorMessage, String resultNote, String gsLayerName, Long mapLayerId) {
         static JobItemResponse of(PublishJobItem item) {
             return new JobItemResponse(item.getId(), item.getSortOrder(), item.getSourceType(), item.getSourceFileName(),
                     item.getTableName(), item.getTargetLayerName(), item.getTitleLabel(), item.getGroupCode(),
                     item.getStyleName(), item.getStatus(), item.getAttempts(), item.getErrorCode(),
-                    item.getErrorMessage(), item.getGsLayerName(), item.getMapLayerId());
+                    item.getErrorMessage(), item.getResultNote(), item.getGsLayerName(), item.getMapLayerId());
         }
     }
 

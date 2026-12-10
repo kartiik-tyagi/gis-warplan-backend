@@ -93,10 +93,17 @@ public class GeoServerCatalogController {
         return imports.getLayerGroup(gisServerId, name);
     }
 
+    @GetMapping("/gs/extent")
+    public Map<String, Double> extent(@RequestParam("gisServerId") Long gisServerId,
+            @RequestParam("wmsLayers") String wmsLayers) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        return imports.extent(gisServerId, wmsLayers);
+    }
+
     @PostMapping("/gs/import-layers")
     public Map<String, Object> importLayers(@Valid @RequestBody ImportLayersRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
-        return imports.importLayers(request.gisServerId(), request.layers());
+        return imports.importLayers(request.gisServerId(), request.layers(), Boolean.TRUE.equals(request.syncGroupsToGeoServer()));
     }
 
     @PostMapping("/gs/import-layergroups")
@@ -178,7 +185,7 @@ public class GeoServerCatalogController {
         return members.stream().map(m -> new MemberInput(m.mapLayerId(), m.sortOrder(), m.styleName())).toList();
     }
 
-    public record ImportLayersRequest(@NotNull Long gisServerId, List<ImportLayer> layers) {
+    public record ImportLayersRequest(@NotNull Long gisServerId, List<ImportLayer> layers, Boolean syncGroupsToGeoServer) {
     }
 
     public record ImportGroupsRequest(@NotNull Long gisServerId, List<ImportGroup> groups) {

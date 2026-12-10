@@ -24,6 +24,7 @@ import com.gis.warplan.domain.MapViewDefaults;
 import com.gis.warplan.service.AccessService;
 import com.gis.warplan.service.MapCatalogService;
 import com.gis.warplan.service.MapElevationService;
+import com.gis.warplan.service.MapLayerGroupService;
 import com.gis.warplan.service.MapCatalogService.MapConfigSnapshot;
 
 import jakarta.validation.Valid;
@@ -42,13 +43,15 @@ public class MapController {
 
     private final MapCatalogService catalog;
     private final MapElevationService elevation;
+    private final MapLayerGroupService groups;
     private final AccessService access;
     private final com.gis.warplan.service.GeoServerConnectionService geoConnections;
 
-    public MapController(MapCatalogService catalog, MapElevationService elevation, AccessService access,
-            com.gis.warplan.service.GeoServerConnectionService geoConnections) {
+    public MapController(MapCatalogService catalog, MapElevationService elevation, MapLayerGroupService groups,
+            AccessService access, com.gis.warplan.service.GeoServerConnectionService geoConnections) {
         this.catalog = catalog;
         this.elevation = elevation;
+        this.groups = groups;
         this.access = access;
         this.geoConnections = geoConnections;
     }
@@ -108,16 +111,22 @@ public class MapController {
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
                 request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
+        layer = catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
+                request.footprintMaxZoom(), request.footprintIcon(), request.west(), request.south(), request.east(),
+                request.north());
         return ResponseEntity.status(HttpStatus.CREATED).body(MapLayerResponse.of(layer));
     }
 
     @PutMapping("/layers/{id}")
     public MapLayerResponse updateLayer(@PathVariable Long id, @Valid @RequestBody MapLayerRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
-        return MapLayerResponse.of(catalog.updateLayer(id, request.gisServerId(), request.code(), request.label(),
+        MapLayer layer = catalog.updateLayer(id, request.gisServerId(), request.code(), request.label(),
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
-                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active()));
+                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
+        return MapLayerResponse.of(catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
+                request.footprintMaxZoom(), request.footprintIcon(), request.west(), request.south(), request.east(),
+                request.north()));
     }
 
     @DeleteMapping("/layers/{id}")
@@ -133,6 +142,12 @@ public class MapController {
         int updated = catalog.bulkUpdateLayers(request.ids(), request.transparent(), request.baseLayer(),
                 request.defaultVisible(), request.active(), request.setGroupName(), request.groupName());
         return Map.of("updated", updated);
+    }
+
+    @PostMapping("/layers/place-in-group")
+    public Map<String, Object> placeInGroup(@Valid @RequestBody PlaceInGroupRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        return groups.placeLayersInGroup(request.ids(), request.groupName(), Boolean.TRUE.equals(request.syncToGeoServer()));
     }
 
     @PostMapping("/layers/bulk-delete")
@@ -192,7 +207,15 @@ public class MapController {
             Integer maxZoom,
             @Size(max = 500) String cqlFilter,
             @Size(max = 255) String attribution,
-            Boolean active) {
+            Boolean active,
+            Boolean footprintEnabled,
+            Integer footprintMinZoom,
+            Integer footprintMaxZoom,
+            @Size(max = 255) String footprintIcon,
+            Double west,
+            Double south,
+            Double east,
+            Double north) {
     }
 
     public record MapViewDefaultsRequest(
@@ -214,11 +237,14 @@ public class MapController {
 
     public record GroupMemberResponse(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
-            Integer minZoom, Integer maxZoom) {
+            Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
+            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
         static GroupMemberResponse of(MapCatalogService.GroupMemberConfig member) {
             return new GroupMemberResponse(member.id(), member.code(), member.label(), member.wmsLayers(),
                     member.sortOrder(), member.styleName(), member.defaultVisible(), member.defaultOpacity(),
-                    member.transparent(), member.baseLayer(), member.minZoom(), member.maxZoom());
+                    member.transparent(), member.baseLayer(), member.minZoom(), member.maxZoom(),
+                    member.footprintEnabled(), member.footprintMinZoom(), member.footprintMaxZoom(),
+                    member.footprintIcon(), member.west(), member.south(), member.east(), member.north());
         }
     }
 
@@ -265,17 +291,25 @@ public class MapController {
     public record MapLayerResponse(Long id, Long gisServerId, String code, String label, String groupName,
             String wmsLayers, String format, boolean transparent, boolean baseLayer, int sortOrder,
             boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
-            String attribution, boolean active, Instant createdAt, Instant updatedAt) {
+            String attribution, boolean active, boolean footprintEnabled, Integer footprintMinZoom,
+            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north,
+            Instant createdAt, Instant updatedAt) {
         static MapLayerResponse of(MapLayer layer) {
             return new MapLayerResponse(layer.getId(), layer.getGisServerId(), layer.getCode(), layer.getLabel(),
                     layer.getGroupName(), layer.getWmsLayers(), layer.getFormat(), layer.isTransparent(),
                     layer.isBaseLayer(), layer.getSortOrder(), layer.isDefaultVisible(), layer.getDefaultOpacity(),
                     layer.getMinZoom(), layer.getMaxZoom(), layer.getCqlFilter(), layer.getAttribution(),
-                    layer.isActive(), layer.getCreatedAt(), layer.getUpdatedAt());
+                    layer.isActive(), layer.isFootprintEnabled(), layer.getFootprintMinZoom(),
+                    layer.getFootprintMaxZoom(), layer.getFootprintIcon(), layer.getWest(), layer.getSouth(),
+                    layer.getEast(), layer.getNorth(), layer.getCreatedAt(), layer.getUpdatedAt());
         }
     }
 
     public record BulkLayerIdsRequest(@NotEmpty List<Long> ids) {
+    }
+
+    public record PlaceInGroupRequest(@NotEmpty List<Long> ids, @NotBlank @Size(max = 120) String groupName,
+            Boolean syncToGeoServer) {
     }
 
     /**

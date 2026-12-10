@@ -94,13 +94,28 @@ public class GeoServerImportService {
     }
 
     @Transactional(readOnly = true)
+    public Map<String, Double> extent(Long gisServerId, String wmsLayers) {
+        if (wmsLayers == null || wmsLayers.isBlank()) {
+            throw new BadRequestException("WMS layers name is required.");
+        }
+        GisServer server = catalog.getServer(gisServerId);
+        double[] box = client.latLonBounds(connections.connectionFor(server), wmsLayers.trim());
+        Map<String, Double> result = new LinkedHashMap<>();
+        result.put("west", box[0]);
+        result.put("south", box[1]);
+        result.put("east", box[2]);
+        result.put("north", box[3]);
+        return result;
+    }
+
+    @Transactional(readOnly = true)
     public Map<String, Object> getLayerGroup(Long gisServerId, String name) {
         GisServer server = catalog.getServer(gisServerId);
         return client.getLayerGroup(connections.connectionFor(server), server.getWorkspaceDefault(), name);
     }
 
     @Transactional
-    public Map<String, Object> importLayers(Long gisServerId, List<ImportLayer> requests) {
+    public Map<String, Object> importLayers(Long gisServerId, List<ImportLayer> requests, boolean syncGroupsToGeoServer) {
         if (requests == null || requests.isEmpty()) {
             throw new BadRequestException("Select at least one layer to import.");
         }
@@ -144,7 +159,7 @@ public class GeoServerImportService {
                 String label = blank(request.label(), shortName(wms));
                 boolean transparent = request.transparent() == null || request.transparent();
                 boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
-                boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
+                boolean defaultVisible = Boolean.TRUE.equals(request.defaultVisible());
                 boolean active = request.active() == null || request.active();
                 // groupName is unused — grouping is MapLayerGroup membership only.
                 layer = catalog.createLayer(gisServerId, uniqueCode(code), label, null, wms,
@@ -159,8 +174,12 @@ public class GeoServerImportService {
             }
         }
         int grouped = 0;
+        List<String> warnings = new ArrayList<>();
         for (Map.Entry<String, List<Long>> entry : byGroup.entrySet()) {
-            groups.assignLayers(gisServerId, entry.getKey(), entry.getValue(), true);
+            String note = groups.assignLayers(gisServerId, entry.getKey(), entry.getValue(), syncGroupsToGeoServer);
+            if (note != null && !note.isBlank()) {
+                warnings.add(note);
+            }
             grouped++;
         }
         audit.record("IMPORT", "MapLayer", null,
@@ -170,6 +189,7 @@ public class GeoServerImportService {
         result.put("skipped", skipped);
         result.put("groupsUpdated", grouped);
         result.put("layerIds", ids);
+        result.put("warnings", warnings);
         return result;
     }
 

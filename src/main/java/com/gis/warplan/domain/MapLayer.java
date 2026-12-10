@@ -60,6 +60,24 @@ public class MapLayer {
     @Column(length = 255)
     private String attribution;
 
+    private Double west;
+
+    private Double south;
+
+    private Double east;
+
+    private Double north;
+
+    @Column(nullable = false)
+    private boolean footprintEnabled = false;
+
+    private Integer footprintMinZoom;
+
+    private Integer footprintMaxZoom;
+
+    @Column(length = 255)
+    private String footprintIcon;
+
     @Column(nullable = false)
     private boolean active = true;
 

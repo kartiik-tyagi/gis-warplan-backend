@@ -129,7 +129,7 @@ public class MapLayerGroupService {
     @Transactional
     public MapLayerGroup upsertFromPublish(Long gisServerId, String groupCode, String label, String gsLayerGroupName,
             List<Long> mapLayerIds) {
-        return upsertFromPublish(gisServerId, groupCode, label, gsLayerGroupName, mapLayerIds, true);
+        return upsertFromPublish(gisServerId, groupCode, label, gsLayerGroupName, mapLayerIds, false);
     }
 
     /**
@@ -146,7 +146,11 @@ public class MapLayerGroupService {
         String resolvedLabel = label == null || label.isBlank()
                 ? (group.getLabel() == null || group.getLabel().isBlank() ? code : group.getLabel())
                 : label.trim();
-        apply(group, gisServerId, code, resolvedLabel, gsLayerGroupName,
+        String resolvedGs = gsLayerGroupName;
+        if ((resolvedGs == null || resolvedGs.isBlank()) && !creating) {
+            resolvedGs = group.getGsLayerGroupName();
+        }
+        apply(group, gisServerId, code, resolvedLabel, resolvedGs,
                 creating ? 100 : group.getSortOrder(), creating ? false : group.isDefaultVisible(), true,
                 creating ? true : group.isTransparent(), creating ? false : group.isBaseLayer());
         MapLayerGroup saved = groups.save(group);
@@ -157,9 +161,8 @@ public class MapLayerGroupService {
             order += 10;
         }
         replaceMembers(saved, inputs);
-        // Membership is the only grouping source of truth — do not mirror into MapLayer.groupName.
         if (syncToGeoServer) {
-            syncGroupToGeoServer(saved.getId());
+            createOnGeoServerIfFree(saved.getId());
         }
         return saved;
     }
@@ -170,7 +173,7 @@ public class MapLayerGroupService {
      * Prevents duplicate group names on the same GIS server.
      */
     @Transactional
-    public MapLayerGroup assignLayers(Long gisServerId, String typedName, List<Long> mapLayerIds, boolean syncToGeoServer) {
+    public String assignLayers(Long gisServerId, String typedName, List<Long> mapLayerIds, boolean syncToGeoServer) {
         if (typedName == null || typedName.isBlank()) {
             throw new BadRequestException("Group name is required.");
         }
@@ -197,11 +200,66 @@ public class MapLayerGroupService {
             order += 10;
         }
         replaceMembers(group, inputs);
-        // Membership is the only grouping source of truth — do not mirror into MapLayer.groupName.
-        if (syncToGeoServer) {
-            syncGroupToGeoServer(group.getId());
+        if (!syncToGeoServer) {
+            return null;
         }
-        return group;
+        return createOnGeoServerIfFree(group.getId());
+    }
+
+    /**
+     * Put the chosen layers in one group on each of their GIS servers.
+     * An existing group with that name is reused. Other groups lose these layers.
+     */
+    @Transactional
+    public Map<String, Object> placeLayersInGroup(List<Long> layerIds, String groupName, boolean syncToGeoServer) {
+        if (groupName == null || groupName.isBlank()) {
+            throw new BadRequestException("Group name is required.");
+        }
+        if (layerIds == null || layerIds.isEmpty()) {
+            throw new BadRequestException("Select at least one layer.");
+        }
+        String trimmed = groupName.trim();
+        java.util.Map<Long, List<Long>> byServer = new java.util.LinkedHashMap<>();
+        for (Long layerId : layerIds) {
+            if (layerId == null) {
+                continue;
+            }
+            MapLayer layer = layers.findById(layerId).orElse(null);
+            if (layer == null) {
+                continue;
+            }
+            byServer.computeIfAbsent(layer.getGisServerId(), ignored -> new ArrayList<>()).add(layer.getId());
+        }
+        if (byServer.isEmpty()) {
+            throw new BadRequestException("None of the selected layers exist.");
+        }
+        int placed = 0;
+        List<String> warnings = new ArrayList<>();
+        for (java.util.Map.Entry<Long, List<Long>> entry : byServer.entrySet()) {
+            String note = assignLayers(entry.getKey(), trimmed, entry.getValue(), syncToGeoServer);
+            if (note != null && !note.isBlank()) {
+                warnings.add(note);
+            }
+            MapLayerGroup target = resolveExisting(entry.getKey(), trimmed, trimmed).orElse(null);
+            if (target != null) {
+                java.util.Set<Long> moving = new java.util.HashSet<>(entry.getValue());
+                for (MapLayerGroup other : groups.findByGisServerIdOrderBySortOrderAscIdAsc(entry.getKey())) {
+                    if (other.getId().equals(target.getId())) {
+                        continue;
+                    }
+                    for (MapLayerGroupMember member : membersOf(other.getId())) {
+                        if (moving.contains(member.getMapLayerId())) {
+                            members.delete(member);
+                        }
+                    }
+                }
+            }
+            placed += entry.getValue().size();
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("placed", placed);
+        result.put("warnings", warnings);
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -262,6 +320,61 @@ public class MapLayerGroupService {
         client.createOrUpdateLayerGroup(connection, workspace, gsName, layerNames, styles);
         group.setGsLayerGroupName(workspace + ":" + gsName);
         groups.save(group);
+    }
+
+    /**
+     * Create the GeoServer group when that name is free.
+     * When the name is already taken, the GeoServer group is left as it is and this
+     * Warplan group stays app-only so the map does not draw the old picture.
+     *
+     * @return a message when the name was already taken, otherwise null
+     */
+    @Transactional
+    public String createOnGeoServerIfFree(Long groupId) {
+        MapLayerGroup group = get(groupId);
+        GisServer server = catalog.getServer(group.getGisServerId());
+        List<MapLayerGroupMember> memberRows = membersOf(groupId);
+        if (memberRows.isEmpty()) {
+            return null;
+        }
+        String workspace = server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank()
+                ? "ne"
+                : server.getWorkspaceDefault();
+        String gsName = group.getGsLayerGroupName() == null || group.getGsLayerGroupName().isBlank()
+                ? group.getCode()
+                : stripWorkspace(group.getGsLayerGroupName());
+        Connection connection = connections.connectionFor(server);
+        if (geoNameTaken(connection, workspace, gsName)) {
+            group.setGsLayerGroupName(null);
+            groups.save(group);
+            return "GeoServer already has a group named " + gsName
+                    + ". It was left unchanged. This group stays in the app only.";
+        }
+        List<String> layerNames = new ArrayList<>();
+        List<String> styles = new ArrayList<>();
+        for (MapLayerGroupMember member : memberRows) {
+            MapLayer layer = layers.findById(member.getMapLayerId())
+                    .orElseThrow(() -> new BadRequestException("Group member layer missing: " + member.getMapLayerId()));
+            layerNames.add(layer.getWmsLayers());
+            styles.add(member.getStyleName() == null ? "" : member.getStyleName());
+        }
+        client.createOrUpdateLayerGroup(connection, workspace, gsName, layerNames, styles);
+        group.setGsLayerGroupName(workspace + ":" + gsName);
+        groups.save(group);
+        return null;
+    }
+
+    private boolean geoNameTaken(Connection connection, String workspace, String gsName) {
+        if (client.listLayerGroups(connection, workspace).stream().anyMatch(gsName::equalsIgnoreCase)) {
+            return true;
+        }
+        for (String name : client.listLayerGroups(connection)) {
+            String shortName = name.contains(":") ? name.substring(name.indexOf(':') + 1) : name;
+            if (shortName.equalsIgnoreCase(gsName) || name.equalsIgnoreCase(gsName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void replaceMembers(MapLayerGroup group, List<MemberInput> memberInputs) {

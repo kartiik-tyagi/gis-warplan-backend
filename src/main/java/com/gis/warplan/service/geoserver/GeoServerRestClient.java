@@ -10,10 +10,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.springframework.stereotype.Component;
@@ -290,11 +292,12 @@ public class GeoServerRestClient {
                         updateXml.getBytes(StandardCharsets.UTF_8), 200);
             } catch (GeoServerException ex) {
                 String message = ex.getMessage() == null ? "" : ex.getMessage();
-                if (ex.getStatus() == 500 && message.contains("Unable to move")) {
-                    // No-op rename bug on some GeoServer versions; group already exists.
-                    return;
-                }
-                throw ex;
+            if (ex.getStatus() == 500 && message.contains("Unable to move")) {
+                throw new GeoServerException(
+                        "GeoServer already has this group and refused to update its members. The GeoServer group was left unchanged.",
+                        409);
+            }
+            throw ex;
             }
         } else {
             String createXml = "<layerGroup><name>" + escapeXml(groupName) + "</name><mode>SINGLE</mode><layers>"
@@ -305,6 +308,139 @@ public class GeoServerRestClient {
 
     public boolean layerExists(Connection connection, String qualifiedName) {
         return exists(connection, "/layers/" + enc(qualifiedName) + ".json");
+    }
+
+    /**
+     * Lat/lon box from the layer's feature type or coverage. Empty when GeoServer has none.
+     */
+    public double[] latLonBounds(Connection connection, String qualifiedName) {
+        String path = resourceJsonPath(connection, qualifiedName);
+        JsonNode body = getJson(connection, path);
+        JsonNode box = body.path("featureType").path("latLonBoundingBox");
+        if (!box.isObject()) {
+            box = body.path("coverage").path("latLonBoundingBox");
+        }
+        if (!box.isObject() || box.path("minx").isMissingNode()) {
+            throw new GeoServerException("GeoServer did not return an extent for " + qualifiedName + ".", 404);
+        }
+        return new double[] {
+                box.path("minx").asDouble(),
+                box.path("miny").asDouble(),
+                box.path("maxx").asDouble(),
+                box.path("maxy").asDouble()
+        };
+    }
+
+    /**
+     * GeoServer keeps two boxes: native (the layer CRS) and lat/lon (EPSG:4326).
+     * SKIP leaves them alone. DATA asks GeoServer to measure the file.
+     * CRS fills the declared CRS area. MANUAL writes the numbers the user typed.
+     */
+    public void applyBoundingBoxes(Connection connection, String qualifiedName, String policy, String crs,
+            ManualBounds manual) {
+        String mode = policy == null ? "SKIP" : policy.trim().toUpperCase(Locale.ROOT);
+        if (mode.isBlank() || "SKIP".equals(mode)) {
+            return;
+        }
+        String resource = resourceJsonPath(connection, qualifiedName);
+        boolean coverage = resource.contains("/coverages/");
+        String bare = resource.endsWith(".json") ? resource.substring(0, resource.length() - ".json".length()) : resource;
+        String kind = coverage ? "coverage" : "featureType";
+        if ("DATA".equals(mode)) {
+            String body = "{\"" + kind + "\":{\"enabled\":true}}";
+            exchange(connection, "PUT", bare + "?recalculate=nativebbox,latlonbbox", "application/json",
+                    body.getBytes(StandardCharsets.UTF_8), 200, 201);
+            return;
+        }
+        if ("CRS".equals(mode)) {
+            double[] box = crsEnvelope(crs);
+            if (box == null) {
+                throw new GeoServerException(
+                        "Bounding boxes are set to From CRS bounds, but Default CRS is not EPSG:4326 or EPSG:3857. "
+                                + "Set Default CRS to one of those, choose Enter values, or choose Skip.",
+                        400);
+            }
+            writeBoxes(connection, bare, kind, crs.trim().toUpperCase(Locale.ROOT), box[0], box[1], box[2], box[3],
+                    -180, -90, 180, 90);
+            return;
+        }
+        if ("MANUAL".equals(mode)) {
+            if (manual == null) {
+                throw new GeoServerException(
+                        "Bounding boxes are set to Enter values, but the eight numbers were not sent.", 400);
+            }
+            String code = crs == null || crs.isBlank() ? "EPSG:4326" : crs.trim().toUpperCase(Locale.ROOT);
+            writeBoxes(connection, bare, kind, code, manual.nativeMinx(), manual.nativeMiny(), manual.nativeMaxx(),
+                    manual.nativeMaxy(), manual.latMinx(), manual.latMiny(), manual.latMaxx(), manual.latMaxy());
+            return;
+        }
+        throw new GeoServerException("Unknown bounding box option: " + policy, 400);
+    }
+
+    /**
+     * The native and lat/lon numbers GeoServer has stored for this layer.
+     */
+    public String describeBounds(Connection connection, String qualifiedName) {
+        String path = resourceJsonPath(connection, qualifiedName);
+        JsonNode body = getJson(connection, path);
+        JsonNode root = body.path("featureType");
+        if (!root.isObject()) {
+            root = body.path("coverage");
+        }
+        JsonNode nativeBox = root.path("nativeBoundingBox");
+        JsonNode lat = root.path("latLonBoundingBox");
+        if ((!nativeBox.isObject() || nativeBox.path("minx").isMissingNode())
+                && (!lat.isObject() || lat.path("minx").isMissingNode())) {
+            throw new GeoServerException("GeoServer did not return a bounding box for " + qualifiedName + ".", 404);
+        }
+        return "Native " + formatBox(nativeBox) + ". Lat/lon " + formatBox(lat) + ".";
+    }
+
+    private void writeBoxes(Connection connection, String bare, String kind, String nativeCrs, double nativeMinx,
+            double nativeMiny, double nativeMaxx, double nativeMaxy, double latMinx, double latMiny, double latMaxx,
+            double latMaxy) {
+        String body = "{\"" + kind + "\":{\"srs\":\"" + escape(nativeCrs) + "\","
+                + "\"nativeBoundingBox\":{\"minx\":" + plain(nativeMinx) + ",\"miny\":" + plain(nativeMiny)
+                + ",\"maxx\":" + plain(nativeMaxx) + ",\"maxy\":" + plain(nativeMaxy) + ",\"crs\":\""
+                + escape(nativeCrs) + "\"},"
+                + "\"latLonBoundingBox\":{\"minx\":" + plain(latMinx) + ",\"miny\":" + plain(latMiny)
+                + ",\"maxx\":" + plain(latMaxx) + ",\"maxy\":" + plain(latMaxy) + ",\"crs\":\"EPSG:4326\"}}}";
+        exchange(connection, "PUT", bare, "application/json", body.getBytes(StandardCharsets.UTF_8), 200, 201);
+    }
+
+    public record ManualBounds(double nativeMinx, double nativeMiny, double nativeMaxx, double nativeMaxy,
+            double latMinx, double latMiny, double latMaxx, double latMaxy) {
+    }
+
+    private String resourceJsonPath(Connection connection, String qualifiedName) {
+        JsonNode layer = getJson(connection, "/layers/" + enc(qualifiedName) + ".json").path("layer");
+        String href = text(layer.path("resource"), "href");
+        if (href.isBlank()) {
+            throw new GeoServerException("GeoServer has no resource for " + qualifiedName + ".", 404);
+        }
+        String path = href;
+        int rest = href.indexOf("/rest/");
+        if (rest >= 0) {
+            path = href.substring(rest + "/rest".length());
+        }
+        if (!path.startsWith("/")) {
+            path = "/" + path;
+        }
+        return path;
+    }
+
+    private static double[] crsEnvelope(String crs) {
+        if (crs == null || crs.isBlank()) {
+            return null;
+        }
+        String code = crs.trim().toUpperCase(Locale.ROOT);
+        if ("EPSG:4326".equals(code) || "EPSG:4269".equals(code)) {
+            return new double[] { -180, -90, 180, 90 };
+        }
+        if ("EPSG:3857".equals(code) || "EPSG:900913".equals(code)) {
+            return new double[] { -20037508.342789244, -20037508.342789244, 20037508.342789244, 20037508.342789244 };
+        }
+        return null;
     }
 
     private JsonNode getJson(Connection connection, String path) {
@@ -402,6 +538,23 @@ public class GeoServerRestClient {
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
         return value.isMissingNode() || value.isNull() ? "" : value.asText("");
+    }
+
+    private static String formatBox(JsonNode box) {
+        if (!box.isObject() || box.path("minx").isMissingNode()) {
+            return "not set";
+        }
+        String crs = text(box, "crs");
+        if (crs.isBlank()) {
+            crs = text(box.path("crs"), "$");
+        }
+        String nums = plain(box.path("minx").asDouble()) + ", " + plain(box.path("miny").asDouble()) + ", "
+                + plain(box.path("maxx").asDouble()) + ", " + plain(box.path("maxy").asDouble());
+        return crs.isBlank() ? nums : nums + " (" + crs + ")";
+    }
+
+    private static String plain(double value) {
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
     }
 
     private static String enc(String value) {

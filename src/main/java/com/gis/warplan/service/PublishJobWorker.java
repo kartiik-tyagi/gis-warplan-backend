@@ -164,6 +164,25 @@ public class PublishJobWorker {
 
             item.setStatus(PublishJobItem.PUBLISHING);
             items.save(item);
+            try {
+                GeoServerRestClient.ManualBounds manual = null;
+                if (PublishJob.BBOX_MANUAL.equals(job.getBboxPolicy())) {
+                    manual = new GeoServerRestClient.ManualBounds(job.getNativeMinx(), job.getNativeMiny(),
+                            job.getNativeMaxx(), job.getNativeMaxy(), job.getLatMinx(), job.getLatMiny(),
+                            job.getLatMaxx(), job.getLatMaxy());
+                }
+                client.applyBoundingBoxes(connection, qualified, job.getBboxPolicy(), job.getDefaultCrs(), manual);
+            } catch (GeoServerException ex) {
+                throw new GeoServerException("Bounding box update failed. " + ex.getMessage(), ex.getStatus());
+            }
+            try {
+                String note = client.describeBounds(connection, qualified);
+                item.setResultNote(note.length() > 500 ? note.substring(0, 500) : note);
+            } catch (GeoServerException ex) {
+                if (!PublishJob.BBOX_SKIP.equals(job.getBboxPolicy())) {
+                    item.setResultNote("Published, but GeoServer did not return the bounding box.");
+                }
+            }
             if (item.getStyleName() != null && !item.getStyleName().isBlank()) {
                 try {
                     client.setLayerDefaultStyle(connection, job.getWorkspace(), qualified, item.getStyleName());
@@ -254,15 +273,19 @@ public class PublishJobWorker {
     }
 
     private void handleFailure(PublishJobItem item, Exception ex, boolean retryable) {
-        log.warn("Publish item {} failed: {}", item.getId(), ex.getMessage());
+        String message = PublishFailure.explain(ex.getMessage());
+        if (message.length() > 1900) {
+            message = message.substring(0, 1900);
+        }
+        log.warn("Publish item {} failed: {}", item.getId(), message);
         if (retryable && item.getAttempts() < 3) {
             item.setStatus(PublishJobItem.QUEUED);
             item.setErrorCode("RETRY");
-            item.setErrorMessage(ex.getMessage());
+            item.setErrorMessage(message);
         } else {
             item.setStatus(PublishJobItem.FAILED);
             item.setErrorCode(ex instanceof GeoServerException gs && gs.isUnauthorized() ? "AUTH" : "ERROR");
-            item.setErrorMessage(ex.getMessage());
+            item.setErrorMessage(message);
         }
         items.save(item);
     }
@@ -324,8 +347,17 @@ public class PublishJobWorker {
         if (layerIds.isEmpty()) {
             return;
         }
-        String gsName = job.getWorkspace() + ":" + item.getGroupCode();
-        groups.upsertFromPublish(job.getGisServerId(), item.getGroupCode(), item.getGroupCode(), gsName, layerIds);
+        boolean sync = job.isSyncGroups();
+        String gsName = sync ? job.getWorkspace() + ":" + item.getGroupCode() : null;
+        var saved = groups.upsertFromPublish(job.getGisServerId(), item.getGroupCode(), item.getGroupCode(), gsName,
+                layerIds, false);
+        if (sync) {
+            String note = groups.createOnGeoServerIfFree(saved.getId());
+            if (note != null && !note.isBlank()) {
+                job.setMessage(note);
+                jobs.save(job);
+            }
+        }
     }
 
     @Transactional

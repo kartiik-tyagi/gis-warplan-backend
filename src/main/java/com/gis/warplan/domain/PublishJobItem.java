@@ -77,6 +77,9 @@ public class PublishJobItem {
     @Column(length = 2000)
     private String errorMessage;
 
+    @Column(length = 500)
+    private String resultNote;
+
     @Column(length = 255)
     private String gsLayerName;
 

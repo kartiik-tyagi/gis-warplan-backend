@@ -24,6 +24,11 @@ public class PublishJob {
     public static final String POLICY_RENAME = "RENAME";
     public static final String POLICY_OVERWRITE = "OVERWRITE";
 
+    public static final String BBOX_SKIP = "SKIP";
+    public static final String BBOX_DATA = "DATA";
+    public static final String BBOX_CRS = "CRS";
+    public static final String BBOX_MANUAL = "MANUAL";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -40,8 +45,23 @@ public class PublishJob {
     @Column(nullable = false, length = 32)
     private String overwritePolicy = POLICY_SKIP;
 
+    @Column(nullable = false)
+    private boolean syncGroups = false;
+
     @Column(length = 32)
     private String defaultCrs = "EPSG:4326";
+
+    @Column(nullable = false, length = 16)
+    private String bboxPolicy = BBOX_SKIP;
+
+    private Double nativeMinx;
+    private Double nativeMiny;
+    private Double nativeMaxx;
+    private Double nativeMaxy;
+    private Double latMinx;
+    private Double latMiny;
+    private Double latMaxx;
+    private Double latMaxy;
 
     @Column(nullable = false)
     private int totalItems;
