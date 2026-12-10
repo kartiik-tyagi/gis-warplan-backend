@@ -36,6 +36,10 @@ public class RoleEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     private List<Long> functionalityIds;
 
+    /** LRV type enum codes this role may use when planning. Empty means none. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    private List<String> lrvTypeCodes;
+
     /** True for seeded/system roles that ship with the product. */
     @Column(nullable = false, columnDefinition = "boolean default false")
     private boolean standard;

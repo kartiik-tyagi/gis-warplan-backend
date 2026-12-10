@@ -3,6 +3,7 @@ package com.gis.warplan.service;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -31,16 +32,22 @@ public class RoleService {
     private static final Set<String> BUILT_IN = Set.of(RoleCodes.ADMINISTRATOR, RoleCodes.SIDE_ADMINISTRATOR,
             RoleCodes.COMMANDER, RoleCodes.PLANNER);
 
+    private static final String LRV_TYPE_LIST = "lrv-type";
+    private static final String CODE_PATTERN = "^[A-Z][A-Z0-9_]{0,39}$";
+
     private final RoleRepository roles;
     private final FunctionalityRepository functionalities;
     private final AppUserRepository users;
     private final AuditService audit;
+    private final EnumCatalogService enums;
 
-    public RoleService(RoleRepository roles, FunctionalityRepository functionalities, AppUserRepository users, AuditService audit) {
+    public RoleService(RoleRepository roles, FunctionalityRepository functionalities, AppUserRepository users,
+            AuditService audit, EnumCatalogService enums) {
         this.roles = roles;
         this.functionalities = functionalities;
         this.users = users;
         this.audit = audit;
+        this.enums = enums;
     }
 
     @Transactional(readOnly = true)
@@ -59,7 +66,7 @@ public class RoleService {
     }
 
     @Transactional
-    public RoleEntity create(String name, String description, List<Long> functionalityIds) {
+    public RoleEntity create(String name, String description, List<Long> functionalityIds, List<String> lrvTypeCodes) {
         String trimmed = name == null ? "" : name.trim();
         if (trimmed.isBlank()) {
             throw new BadRequestException("Role name is required.");
@@ -69,32 +76,35 @@ public class RoleService {
         role.setName(trimmed);
         role.setDescription(description);
         role.setFunctionalityIds(checkedFunctionalities(functionalityIds));
+        role.setLrvTypeCodes(checkedLrvTypes(lrvTypeCodes));
         role.setStandard(false);
         RoleEntity saved = roles.save(role);
         log.info("role.created id={} name={}", saved.getId(), saved.getName());
         audit.record("CREATE", "Role", saved.getId(), "Role " + saved.getName() + " created",
-                Map.of("functionalityIds", saved.getFunctionalityIds()));
+                Map.of("functionalityIds", saved.getFunctionalityIds(), "lrvTypeCodes", saved.getLrvTypeCodes()));
         return saved;
     }
 
     @Transactional
-    public RoleEntity update(Long id, String name, String description, List<Long> functionalityIds) {
+    public RoleEntity update(Long id, String name, String description, List<Long> functionalityIds, List<String> lrvTypeCodes) {
         RoleEntity role = get(id);
         String trimmed = name == null ? "" : name.trim();
         if (trimmed.isBlank()) {
             throw new BadRequestException("Role name is required.");
         }
         List<Long> checked = checkedFunctionalities(functionalityIds);
+        List<String> types = checkedLrvTypes(lrvTypeCodes);
         if (RoleCodes.ADMINISTRATOR.equals(role.getCode())) {
             throw new ConflictException("The administrator role always has every functionality and cannot be edited.");
         }
         role.setName(trimmed);
         role.setDescription(description);
         role.setFunctionalityIds(checked);
+        role.setLrvTypeCodes(types);
         RoleEntity saved = roles.save(role);
         log.info("role.updated id={} name={}", saved.getId(), saved.getName());
         audit.record("UPDATE", "Role", saved.getId(), "Role " + saved.getName() + " updated",
-                Map.of("functionalityIds", saved.getFunctionalityIds()));
+                Map.of("functionalityIds", saved.getFunctionalityIds(), "lrvTypeCodes", saved.getLrvTypeCodes()));
         return saved;
     }
 
@@ -142,6 +152,25 @@ public class RoleService {
         }
         if (functionalities.findAllById(unique).size() != unique.size()) {
             throw new BadRequestException("One or more functionalityIds do not exist.");
+        }
+        return new ArrayList<>(unique);
+    }
+
+    /** Empty means the role may use no LRV types. Unknown codes are rejected. */
+    private List<String> checkedLrvTypes(List<String> lrvTypeCodes) {
+        Set<String> unique = new LinkedHashSet<>();
+        for (String raw : lrvTypeCodes == null ? List.<String>of() : lrvTypeCodes) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String code = raw.trim().toUpperCase(Locale.ROOT);
+            if (!code.matches(CODE_PATTERN)) {
+                throw new BadRequestException("LRV type code is not valid: " + raw);
+            }
+            if (!enums.codeExists(LRV_TYPE_LIST, code)) {
+                throw new BadRequestException("Unknown LRV type: " + code);
+            }
+            unique.add(code);
         }
         return new ArrayList<>(unique);
     }

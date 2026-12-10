@@ -58,14 +58,15 @@ public class RoleController {
     @PostMapping("/roles")
     public ResponseEntity<RoleResponse> create(@Valid @RequestBody RoleRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_ROLES);
-        RoleEntity role = roles.create(request.name(), request.description(), request.functionalityIds());
+        RoleEntity role = roles.create(request.name(), request.description(), request.functionalityIds(), request.lrvTypeCodes());
         return ResponseEntity.status(HttpStatus.CREATED).body(RoleResponse.of(role));
     }
 
     @PutMapping("/roles/{id}")
     public RoleResponse update(@PathVariable Long id, @Valid @RequestBody RoleRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_ROLES);
-        return RoleResponse.of(roles.update(id, request.name(), request.description(), request.functionalityIds()));
+        return RoleResponse.of(roles.update(id, request.name(), request.description(), request.functionalityIds(),
+                request.lrvTypeCodes()));
     }
 
     @DeleteMapping("/roles/{id}")
@@ -78,16 +79,18 @@ public class RoleController {
     public record RoleRequest(
             @NotBlank @Size(max = 120) String name,
             @Size(max = 500) String description,
-            List<Long> functionalityIds) {
+            List<Long> functionalityIds,
+            List<String> lrvTypeCodes) {
     }
 
     public record RoleResponse(Long id, String name, String description, List<Long> functionalityIds,
-            boolean standard, Instant createdAt, Instant updatedAt) {
+            List<String> lrvTypeCodes, boolean standard, Instant createdAt, Instant updatedAt) {
 
         static RoleResponse of(RoleEntity role) {
             return new RoleResponse(role.getId(), role.getName(), role.getDescription(),
-                    role.getFunctionalityIds() == null ? List.of() : role.getFunctionalityIds(), role.isStandard(),
-                    role.getCreatedAt(), role.getUpdatedAt());
+                    role.getFunctionalityIds() == null ? List.of() : role.getFunctionalityIds(),
+                    role.getLrvTypeCodes() == null ? List.of() : role.getLrvTypeCodes(),
+                    role.isStandard(), role.getCreatedAt(), role.getUpdatedAt());
         }
     }
 

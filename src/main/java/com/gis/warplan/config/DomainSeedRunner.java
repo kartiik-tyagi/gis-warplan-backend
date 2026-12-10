@@ -30,7 +30,6 @@ import com.gis.warplan.repository.MoonPhaseRepository;
 import com.gis.warplan.repository.RoleRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.ThemeRepository;
-import com.gis.warplan.service.EnumCatalogService;
 import com.gis.warplan.service.IconService;
 
 /**
@@ -91,13 +90,12 @@ public class DomainSeedRunner implements ApplicationRunner {
     private final PasswordEncoder passwordEncoder;
     private final IconService icons;
     private final MoonPhaseRepository moonPhases;
-    private final EnumCatalogService enums;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transaction;
 
     public DomainSeedRunner(ThemeRepository themes, FunctionalityRepository functionalities, RoleRepository roles,
             AppUserRepository users, SideRepository sides, PasswordEncoder passwordEncoder, IconService icons,
-            MoonPhaseRepository moonPhases, EnumCatalogService enums, ObjectMapper objectMapper,
+            MoonPhaseRepository moonPhases, ObjectMapper objectMapper,
             TransactionTemplate transaction) {
         this.themes = themes;
         this.functionalities = functionalities;
@@ -107,7 +105,6 @@ public class DomainSeedRunner implements ApplicationRunner {
         this.passwordEncoder = passwordEncoder;
         this.icons = icons;
         this.moonPhases = moonPhases;
-        this.enums = enums;
         this.objectMapper = objectMapper;
         this.transaction = transaction;
     }
@@ -133,7 +130,6 @@ public class DomainSeedRunner implements ApplicationRunner {
                 ids(functionalityIds, FunctionalityCodes.MAP_VIEW, FunctionalityCodes.CHOOSE_THEME), false);
         seedApex(administrator);
         seedMoonPhases();
-        enums.seedMissing();
     }
 
     private void seedMoonPhases() {

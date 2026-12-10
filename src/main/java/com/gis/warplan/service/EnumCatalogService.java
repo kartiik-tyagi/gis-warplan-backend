@@ -185,6 +185,13 @@ public class EnumCatalogService {
         return sides.findById(sideId).map(Side::getName).orElse(null);
     }
 
+    /** True when a plain-list code already exists, including an inactive row. */
+    @Transactional(readOnly = true)
+    public boolean codeExists(String listKey, String code) {
+        ListDef list = requireList(listKey);
+        return find(list, code, null) != null;
+    }
+
     /** Inserts missing seed rows. An existing code is left as the user saved it. */
     @Transactional
     public void seedMissing() {

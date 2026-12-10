@@ -19,6 +19,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 
 import com.gis.warplan.domain.Side;
+import com.gis.warplan.domain.enums.EnumCatalog;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.service.EnumCatalogService;
 import com.gis.warplan.service.SideService;
@@ -44,17 +45,22 @@ class EnumCatalogTest {
         ResponseEntity<List> listed = callList(token, "/api/v1/enums");
         assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
         List<Map> lists = listed.getBody();
-        assertThat(lists).hasSize(38);
+        assertThat(lists).hasSize(EnumCatalog.lists().size());
+        assertThat(lists.stream().anyMatch(row -> "lrv-type".equals(row.get("key")))).isTrue();
+        assertThat(lists.stream().anyMatch(row -> "uav-type".equals(row.get("key")))).isTrue();
+        assertThat(lists.stream().anyMatch(row -> "ucav-type".equals(row.get("key")))).isTrue();
         Map dayNight = lists.stream().filter(row -> "day-night".equals(row.get("key"))).findFirst().orElseThrow();
         assertThat(dayNight.get("label")).isEqualTo("Day / Night");
         assertThat(dayNight.get("sideSpecific")).isEqualTo(false);
         assertThat(dayNight).doesNotContainKey("table");
         assertThat(lists.stream().noneMatch(row -> String.valueOf(row.get("key")).startsWith("enum_"))).isTrue();
 
+        ResponseEntity<Object> seeded = call(token, HttpMethod.POST, "/api/v1/enums/day-night",
+                Map.of("code", "DAY", "label", "Day", "sortOrder", 0, "active", true));
+        assertThat(seeded.getStatusCode()).isIn(HttpStatus.CREATED, HttpStatus.CONFLICT);
         ResponseEntity<List> values = callList(token, "/api/v1/enums/day-night");
         assertThat(values.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map day = ((List<Map>) values.getBody()).stream().filter(row -> "DAY".equals(row.get("code"))).findFirst().orElseThrow();
-        assertThat(day.get("label")).isEqualTo("Day");
         assertThat(day.get("active")).isEqualTo(true);
 
         ResponseEntity<Object> updated = call(token, HttpMethod.PUT, "/api/v1/enums/day-night/DAY",
@@ -89,6 +95,9 @@ class EnumCatalogTest {
         assertThat(badCode.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(((Map) ((Map) badCode.getBody()).get("fieldErrors")).get("code")).isNotNull();
 
+        ResponseEntity<Object> day = call(token, HttpMethod.POST, "/api/v1/enums/day-night",
+                Map.of("code", "DAY", "label", "Day", "sortOrder", 0, "active", true));
+        assertThat(day.getStatusCode()).isIn(HttpStatus.CREATED, HttpStatus.CONFLICT);
         ResponseEntity<Object> duplicate = call(token, HttpMethod.POST, "/api/v1/enums/day-night",
                 Map.of("code", "DAYTIME", "label", "day", "sortOrder", 4, "active", true));
         assertThat(duplicate.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -127,6 +136,37 @@ class EnumCatalogTest {
     }
 
     @Test
+    void seedMissingDoesNotInsertOrRemove() {
+        String token = token("APEX", "123");
+        String code = "KEEP" + UUID.randomUUID().toString().substring(0, 6).toUpperCase().replace("-", "");
+        ResponseEntity<Object> created = call(token, HttpMethod.POST, "/api/v1/enums/lrv-type",
+                Map.of("code", code, "label", code, "sortOrder", 0, "active", true));
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        enums.seedMissing();
+        ResponseEntity<Object> kept = call(token, HttpMethod.GET, "/api/v1/enums/lrv-type/" + code, null);
+        assertThat(kept.getStatusCode()).isEqualTo(HttpStatus.OK);
+        ResponseEntity<List> dayNight = callList(token, "/api/v1/enums/day-night");
+        assertThat(((List<Map>) dayNight.getBody()).stream().noneMatch(row -> "NIGHT".equals(row.get("code")))).isTrue();
+    }
+
+    @Test
+    void roleStoresKnownLrvTypesOnly() {
+        String token = token("APEX", "123");
+        ResponseEntity<Object> type = call(token, HttpMethod.POST, "/api/v1/enums/lrv-type",
+                Map.of("code", "SRBM", "label", "SRBM", "sortOrder", 0, "active", true));
+        assertThat(type.getStatusCode()).isIn(HttpStatus.CREATED, HttpStatus.CONFLICT);
+        String name = "corps-" + UUID.randomUUID().toString().substring(0, 8);
+        ResponseEntity<Object> created = call(token, HttpMethod.POST, "/api/v1/roles",
+                Map.of("name", name, "description", "", "functionalityIds", List.of(), "lrvTypeCodes", List.of("srbm")));
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(((List) ((Map) created.getBody()).get("lrvTypeCodes"))).containsExactly("SRBM");
+
+        ResponseEntity<Object> unknown = call(token, HttpMethod.POST, "/api/v1/roles",
+                Map.of("name", name + "-x", "description", "", "functionalityIds", List.of(), "lrvTypeCodes", List.of("NO_SUCH")));
+        assertThat(unknown.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void sideRowsWaitForOneCountrySideAndBlockDelete() {
         String token = token("APEX", "123");
         Side first = country("Blue");
@@ -137,6 +177,12 @@ class EnumCatalogTest {
 
         sides.delete(second);
         enums.seedMissing();
+        ResponseEntity<List> stillEmpty = callList(token, "/api/v1/enums/land-unit");
+        assertThat(((List<Map>) stillEmpty.getBody()).stream().noneMatch(row -> "CORPS".equals(row.get("code")))).isTrue();
+
+        ResponseEntity<Object> created = call(token, HttpMethod.POST, "/api/v1/enums/land-unit",
+                Map.of("code", "CORPS", "label", "Corps", "sortOrder", 0, "active", true, "sideId", first.getId()));
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         ResponseEntity<List> seeded = callList(token, "/api/v1/enums/land-unit");
         Map corps = ((List<Map>) seeded.getBody()).stream().filter(row -> "CORPS".equals(row.get("code"))).findFirst().orElseThrow();
         assertThat(corps.get("label")).isEqualTo("Corps");

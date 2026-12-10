@@ -92,6 +92,21 @@ public final class EnumEntities {
     }
 
     @Entity
+    @Table(name = "enum_lrv_type")
+    public static class LrvType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_uav_type")
+    public static class UavType extends PlainEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_ucav_type")
+    public static class UcavType extends PlainEnum {
+    }
+
+    @Entity
     @Table(name = "enum_halt_type")
     public static class HaltType extends PlainEnum {
     }
