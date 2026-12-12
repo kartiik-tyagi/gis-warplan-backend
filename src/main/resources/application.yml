@@ -39,7 +39,7 @@ server:
 warplan:
   # Display title only. Change this line to rename the product in the UI, OpenAPI, and actuator info.
   # It does not rename the repository, the Java package, the database, or the build artifact.
-  application-name: CBSMD
+  application-name: JAYANT
   api-base-path: /api/v1
   cors-origins:
     - http://127.0.0.1:5173
