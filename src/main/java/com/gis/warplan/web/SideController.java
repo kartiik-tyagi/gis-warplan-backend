@@ -49,7 +49,7 @@ public class SideController {
         return sides.list().stream().map(SideResponse::of).toList();
     }
 
-    /** Real-world countries that may be allotted to a country side. */
+    /** Real-world countries that may be allotted to a side. */
     @GetMapping("/countries")
     public List<CountryOption> countries() {
         access.requirePrincipal();

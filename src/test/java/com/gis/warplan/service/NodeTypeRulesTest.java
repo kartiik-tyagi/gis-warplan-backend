@@ -20,7 +20,7 @@ class NodeTypeRulesTest {
     @Test
     void emptyDocumentBecomesACustomTypeWithNoRules() {
         Map<String, Object> stored = NodeTypeRules.normalize(null, "UNIT", KNOWN);
-        assertThat(stored.get("seeded")).isEqualTo(false);
+        assertThat(stored).doesNotContainKey("seeded");
         assertThat(stored.get("root")).isEqualTo(false);
         assertThat(stored).doesNotContainKey("parents");
         assertThat((List<?>) stored.get("fields")).isEmpty();
@@ -39,7 +39,7 @@ class NodeTypeRulesTest {
         Map<String, Object> stored = NodeTypeRules.normalize(incoming, "UNIT", KNOWN);
 
         assertThat(stored.get("root")).isEqualTo(true);
-        assertThat(stored.get("seeded")).isEqualTo(false);
+        assertThat(stored).doesNotContainKey("seeded");
         assertThat(stored.get("parents")).isEqualTo(List.of("BRIGADE", "BATTALION"));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> fields = (List<Map<String, Object>>) stored.get("fields");
@@ -60,8 +60,8 @@ class NodeTypeRulesTest {
 
     @Test
     void rejectsRulesThatWouldBreakAnOrbat() {
-        assertThat(errors(Map.of("seeded", true))).containsEntry("properties.seeded", "Seeded types come from the catalogue.");
-        assertThat(errors(Map.of("seeded", "yes"))).containsEntry("properties.seeded", "Must be true or false.");
+        assertThat(errors(Map.of("seeded", true))).containsEntry("properties.seeded", "This property is not supported.");
+        assertThat(errors(Map.of("seeded", "yes"))).containsEntry("properties.seeded", "This property is not supported.");
         assertThat(errors(Map.of("root", "yes"))).containsEntry("properties.root", "Must be true or false.");
         assertThat(errors(Map.of("note", true))).containsEntry("properties.note", "This property is not supported.");
         assertThat(errors(Map.of("parents", "BRIGADE"))).containsEntry("properties.parents", "Parents must be a list of node type codes.");

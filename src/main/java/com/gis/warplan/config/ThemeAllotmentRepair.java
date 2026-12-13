@@ -23,7 +23,7 @@ import com.gis.warplan.service.ThemeAllotmentService;
 
 /**
  * Makes existing rows obey exclusive theme allotment: APEX holds the login theme, every side holds its own
- * theme, and every country side has a standard-ORBAT root. Fresh databases only allot the seeded login theme.
+ * theme, and every side has a standard-ORBAT root when the SIDE node type exists. Fresh databases only allot the seeded login theme.
  */
 @Component
 @Order(20)
@@ -83,8 +83,8 @@ public class ThemeAllotmentRepair implements ApplicationRunner {
                 log.info("theme.repair user id={} themeId={}", user.getId(), user.getThemeId());
             }
         }
-        for (Side side : sides.findByKind(SideService.KIND_COUNTRY)) {
-            standardOrbats.createRootIfAbsent(side);
+        for (Side side : sides.findByKind(SideService.KIND_SIDE)) {
+            standardOrbats.createRootIfAbsent(side, false);
         }
     }
 

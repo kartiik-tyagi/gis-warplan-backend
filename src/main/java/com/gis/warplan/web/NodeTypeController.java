@@ -1,11 +1,17 @@
 package com.gis.warplan.web;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -44,6 +50,23 @@ public class NodeTypeController {
         return nodeTypes.list().stream().map(NodeTypeResponse::of).toList();
     }
 
+    @GetMapping(value = "/export", produces = "text/csv")
+    public ResponseEntity<byte[]> export() {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_NODE_TYPES);
+        byte[] body = nodeTypes.exportCsv().getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"node-types.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(body);
+    }
+
+    @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ImportResponse importCsv(@RequestParam("file") MultipartFile file) throws IOException {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_NODE_TYPES);
+        NodeTypeService.ImportResult result = nodeTypes.importCsv(file == null ? null : file.getBytes());
+        return new ImportResponse(result.created(), result.updated());
+    }
+
     @GetMapping("/{id}")
     public NodeTypeResponse get(@PathVariable Long id) {
         access.requirePrincipal();
@@ -70,6 +93,9 @@ public class NodeTypeController {
         access.requireFunctionality(FunctionalityCodes.MANAGE_NODE_TYPES);
         nodeTypes.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    public record ImportResponse(int created, int updated) {
     }
 
     public record NodeTypeRequest(

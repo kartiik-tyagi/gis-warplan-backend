@@ -12,12 +12,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -77,12 +79,13 @@ class MastersAndOrbatFlowTest {
     void sideStandardOrbatMarkUserScenarioGameAndAllianceFlow() {
         String admin = token("APEX", "123");
         String suffix = UUID.randomUUID().toString().substring(0, 6);
+        ensureRootNodeTypes(admin);
 
         Map alpha = created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Alpha " + suffix)));
         Map bravo = created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Bravo " + suffix)));
         Long alphaId = id(alpha);
         Long bravoId = id(bravo);
-        assertThat(alpha.get("kind")).isEqualTo("country");
+        assertThat(alpha.get("kind")).isEqualTo("side");
         assertThat(alpha.get("themeId")).isNotNull();
         assertThat(call(admin, HttpMethod.POST, "/api/v1/sides",
                 Map.of("name", "Other " + suffix, "themeId", alpha.get("themeId"))).getStatusCode())
@@ -419,7 +422,7 @@ class MastersAndOrbatFlowTest {
                 .isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(call(admin, HttpMethod.POST, orbats + "/replica", Map.of("sideId", charlieId)).getStatusCode())
                 .isEqualTo(HttpStatus.CREATED);
-        // country sides carry neither game nor scenario
+        // sides carry neither game nor scenario
         Map alphaAgain = (Map) call(admin, HttpMethod.GET, "/api/v1/sides/" + alphaId, null).getBody();
         assertThat(alphaAgain.get("gameId")).isNull();
         assertThat(alphaAgain.get("scenarioId")).isNull();
@@ -465,6 +468,7 @@ class MastersAndOrbatFlowTest {
     void sideAdministratorIsScopedAndCannotEscalate() {
         String admin = token("APEX", "123");
         String suffix = UUID.randomUUID().toString().substring(0, 6);
+        ensureRootNodeTypes(admin);
         Long own = id(created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Own " + suffix))));
         Long foreign = id(created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Foreign " + suffix))));
 
@@ -530,12 +534,11 @@ class MastersAndOrbatFlowTest {
                 nodeTypeBody(parentCode, "Wing", null)));
         @SuppressWarnings("unchecked")
         Map<String, Object> parentProperties = (Map<String, Object>) parent.get("properties");
-        assertThat(parentProperties.get("seeded")).isEqualTo(false);
+        assertThat(parentProperties).doesNotContainKey("seeded");
         assertThat(parentProperties.get("root")).isEqualTo(false);
         assertThat(parentProperties).doesNotContainKey("parents");
 
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("seeded", false);
         properties.put("root", false);
         properties.put("parents", List.of(parentCode.toLowerCase()));
         properties.put("fields", List.of(
@@ -556,7 +559,7 @@ class MastersAndOrbatFlowTest {
         ResponseEntity<Object> seededAttempt = call(admin, HttpMethod.POST, "/api/v1/node-types",
                 nodeTypeBody("BAD" + suffix, "Bad", Map.of("seeded", true)));
         assertThat(seededAttempt.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(fieldErrors(seededAttempt)).containsEntry("properties.seeded", "Seeded types come from the catalogue.");
+        assertThat(fieldErrors(seededAttempt)).containsEntry("properties.seeded", "This property is not supported.");
         assertThat(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody(childCode, "Again", null)).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 
@@ -572,20 +575,16 @@ class MastersAndOrbatFlowTest {
         assertThat(blockedDelete.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(String.valueOf(((Map<?, ?>) blockedDelete.getBody()).get("message"))).contains("Flight");
 
+        ensureRootNodeTypes(admin);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> catalogue = (List<Map<String, Object>>) call(admin, HttpMethod.GET, "/api/v1/node-types", null)
                 .getBody();
-        Map<String, Object> theatre = catalogue.stream().filter(type -> "THEATRE".equals(type.get("code"))).findFirst().orElseThrow();
-        Object theatreFields = ((Map<?, ?>) theatre.get("properties")).get("fields");
-        Map<String, Object> hostile = nodeTypeBody("THEATRE_RENAMED", "Theatre", Map.of("seeded", false, "root", false, "fields", List.of()));
-        hostile.put("description", theatre.get("description"));
-        hostile.put("iconPath", theatre.get("iconPath"));
-        ResponseEntity<Object> theatreUpdate = call(admin, HttpMethod.PUT, "/api/v1/node-types/" + id(theatre), hostile);
-        assertThat(theatreUpdate.getStatusCode()).isEqualTo(HttpStatus.OK);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> theatreAfter = (Map<String, Object>) theatreUpdate.getBody();
-        assertThat(theatreAfter.get("code")).isEqualTo("THEATRE");
-        assertThat(((Map<?, ?>) theatreAfter.get("properties")).get("fields")).isEqualTo(theatreFields);
+        Map<String, Object> sideType = catalogue.stream().filter(type -> "SIDE".equals(type.get("code"))).findFirst().orElseThrow();
+        Map<String, Object> renameSide = nodeTypeBody("SIDE_RENAMED", "Side", Map.of("root", true, "parents", List.of("ALLIANCE"), "fields", List.of()));
+        assertThat(call(admin, HttpMethod.PUT, "/api/v1/node-types/" + id(sideType), renameSide).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(sideType), null).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
 
         Map<String, Object> side = created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Props " + suffix)));
         Long sideId = id(side);
@@ -630,6 +629,40 @@ class MastersAndOrbatFlowTest {
 
         ResponseEntity<Object> saved = saveOrbat(admin, sideId, nodes, version);
         assertThat(saved.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void nodeTypeCsvImportUpdatesAndLeavesOtherTypes() {
+        String admin = token("APEX", "123");
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String code = "CSV" + suffix;
+        created(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody("KEEP" + suffix, "Keep", null)));
+
+        String csv = "code,name,description,icon_path,root,parents,fields_json\n"
+                + code + ",Imported,,circle.svg,false,,[]\n";
+        ResponseEntity<Object> imported = importCsv(admin, csv);
+        assertThat(imported.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Map<?, ?>) imported.getBody()).get("created")).isEqualTo(1);
+
+        String again = "code,name,description,icon_path,root,parents,fields_json\n"
+                + code + ",Renamed,,circle.svg,false,,[]\n";
+        ResponseEntity<Object> updated = importCsv(admin, again);
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Map<?, ?>) updated.getBody()).get("updated")).isEqualTo(1);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> catalogue = (List<Map<String, Object>>) call(admin, HttpMethod.GET, "/api/v1/node-types", null)
+                .getBody();
+        assertThat(catalogue.stream().filter(type -> code.equals(type.get("code"))).findFirst().orElseThrow().get("name"))
+                .isEqualTo("Renamed");
+        assertThat(catalogue.stream().anyMatch(type -> ("KEEP" + suffix).equals(type.get("code")))).isTrue();
+
+        ResponseEntity<Object> bad = importCsv(admin, "nope\n");
+        assertThat(bad.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        ResponseEntity<String> exported = exportCsv(admin);
+        assertThat(exported.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(exported.getBody()).contains(code);
     }
 
     // ---- helpers
@@ -690,7 +723,6 @@ class MastersAndOrbatFlowTest {
 
     private static Map<String, Object> NodeTypeRulesEmpty() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("seeded", false);
         properties.put("root", false);
         properties.put("fields", List.of());
         return properties;
@@ -740,6 +772,47 @@ class MastersAndOrbatFlowTest {
         ResponseEntity<Map> response = login(name, password);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         return (String) response.getBody().get("token");
+    }
+
+    private void ensureRootNodeTypes(String admin) {
+        Map<String, Object> alliance = new LinkedHashMap<>();
+        alliance.put("root", true);
+        alliance.put("fields", List.of());
+        ResponseEntity<Object> allianceCreated = call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("ALLIANCE", "Alliance", alliance));
+        if (allianceCreated.getStatusCode() != HttpStatus.CREATED && allianceCreated.getStatusCode() != HttpStatus.CONFLICT) {
+            assertThat(allianceCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        }
+        Map<String, Object> side = new LinkedHashMap<>();
+        side.put("root", true);
+        side.put("parents", List.of("ALLIANCE"));
+        side.put("fields", List.of());
+        ResponseEntity<Object> sideCreated = call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("SIDE", "Side", side));
+        if (sideCreated.getStatusCode() != HttpStatus.CREATED && sideCreated.getStatusCode() != HttpStatus.CONFLICT) {
+            assertThat(sideCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        }
+    }
+
+    private ResponseEntity<Object> importCsv(String token, String csv) {
+        LinkedMultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        body.add("file", new ByteArrayResource(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            @Override
+            public String getFilename() {
+                return "node-types.csv";
+            }
+        });
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        return rest.exchange("/api/v1/node-types/import", HttpMethod.POST, new HttpEntity<>(body, headers), Object.class);
+    }
+
+    private ResponseEntity<String> exportCsv(String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        headers.setAccept(List.of(MediaType.parseMediaType("text/csv")));
+        return rest.exchange("/api/v1/node-types/export", HttpMethod.GET, new HttpEntity<>(headers), String.class);
     }
 
     private ResponseEntity<Object> call(String token, HttpMethod method, String path, Object body) {

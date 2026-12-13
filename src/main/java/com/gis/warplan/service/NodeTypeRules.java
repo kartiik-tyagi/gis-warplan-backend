@@ -12,7 +12,7 @@ import com.gis.warplan.web.BadRequestException;
 
 /**
  * Turns a node-type properties document into the shape ORBAT already reads:
- * {@code seeded}, {@code root}, optional {@code parents}, and {@code fields}.
+ * {@code root}, optional {@code parents}, and {@code fields}.
  * An empty parent list is omitted, which means any parent. A root with no parents
  * can only sit at the top. A root that names parents may also sit under those types.
  */
@@ -28,7 +28,7 @@ public final class NodeTypeRules {
     private static final int MAX_ERRORS = 48;
     private static final Pattern KEY = Pattern.compile("^[a-z][a-z0-9_]*$");
     private static final Pattern CODE = Pattern.compile("^[A-Z][A-Z0-9_]*$");
-    private static final Set<String> PROPERTY_KEYS = Set.of("seeded", "root", "parents", "fields");
+    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields");
     private static final Set<String> FIELD_KEYS = Set.of("key", "label", "type", "required", "options");
     private static final Set<String> TYPES = Set.of("text", "number", "choice");
     private static final Set<String> RESERVED = Set.of(
@@ -47,15 +47,13 @@ public final class NodeTypeRules {
                 put(errors, "properties." + key, "This property is not supported.");
             }
         }
-        readFlag(incoming.get("seeded"), "properties.seeded", true, errors);
-        boolean root = readFlag(incoming.get("root"), "properties.root", false, errors);
+        boolean root = readFlag(incoming.get("root"), "properties.root", errors);
         List<String> parents = readParents(incoming.get("parents"), ownCode, knownCodes, errors);
         List<Map<String, Object>> fields = readFields(incoming.get("fields"), errors);
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type properties are not valid.", errors);
         }
         Map<String, Object> stored = new LinkedHashMap<>();
-        stored.put("seeded", false);
         stored.put("root", root);
         if (!parents.isEmpty()) {
             stored.put("parents", parents);
@@ -66,22 +64,17 @@ public final class NodeTypeRules {
 
     public static Map<String, Object> defaults() {
         Map<String, Object> stored = new LinkedHashMap<>();
-        stored.put("seeded", false);
         stored.put("root", false);
         stored.put("fields", List.of());
         return stored;
     }
 
-    private static boolean readFlag(Object value, String path, boolean rejectTrue, Map<String, String> errors) {
+    private static boolean readFlag(Object value, String path, Map<String, String> errors) {
         if (value == null) {
             return false;
         }
         if (!(value instanceof Boolean flag)) {
             put(errors, path, "Must be true or false.");
-            return false;
-        }
-        if (rejectTrue && flag) {
-            put(errors, path, "Seeded types come from the catalogue.");
             return false;
         }
         return flag;

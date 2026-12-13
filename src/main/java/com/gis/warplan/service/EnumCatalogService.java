@@ -119,7 +119,7 @@ public class EnumCatalogService {
         return created;
     }
 
-    /** A side-specific choice may move to another country side; its id stays the same. */
+    /** A side-specific choice may move to another side; its id stays the same. */
     @Transactional
     public EnumMutable update(ListDef list, Long id, String label, Boolean active, Long sideId, Attrs attrs) {
         String storedLabel = requireLabel(label);
@@ -211,7 +211,7 @@ public class EnumCatalogService {
 
     private List<Side> countrySidesNamed(String name) {
         return sides.findByName(name).stream()
-                .filter(side -> SideService.KIND_COUNTRY.equals(side.getKind()))
+                .filter(side -> SideService.KIND_SIDE.equals(side.getKind()))
                 .toList();
     }
 
@@ -294,8 +294,8 @@ public class EnumCatalogService {
         if (side == null) {
             throw invalid(Map.of("sideId", "The side was not found."));
         }
-        if (!SideService.KIND_COUNTRY.equals(side.getKind())) {
-            throw invalid(Map.of("sideId", "Choose a country side."));
+        if (!SideService.KIND_SIDE.equals(side.getKind())) {
+            throw invalid(Map.of("sideId", "Choose a side."));
         }
         return side.getId();
     }

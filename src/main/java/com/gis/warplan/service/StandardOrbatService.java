@@ -60,22 +60,36 @@ public class StandardOrbatService {
     }
 
     /**
-     * Inserts the side root when the country side has no standard ORBAT. Callers have already checked access.
-     * Returns the existing row when one is already there.
+     * Inserts the side root when the side has no standard ORBAT. Callers have already checked access.
+     * Returns the existing row when one is already there. When {@code required} is false and the SIDE
+     * node type is missing, the side is left without an ORBAT.
      */
     @Transactional
     public StandardOrbat createRootIfAbsent(Side side) {
+        return createRootIfAbsent(side, true);
+    }
+
+    @Transactional
+    public StandardOrbat createRootIfAbsent(Side side, boolean required) {
         List<StandardOrbat> existing = orbats.findBySideId(side.getId());
         if (!existing.isEmpty()) {
             return existing.get(0);
         }
-        if (!SideService.KIND_COUNTRY.equals(side.getKind())) {
-            throw new BadRequestException("Only country sides have a standard ORBAT.");
+        if (!SideService.KIND_SIDE.equals(side.getKind())) {
+            throw new BadRequestException("Only a side has a standard ORBAT.");
+        }
+        Long typeId = support.idOf(NodeTypeService.CODE_SIDE);
+        if (typeId == null) {
+            if (!required) {
+                log.info("standard_orbat.skipped sideId={} reason=SIDE node type is missing", side.getId());
+                return null;
+            }
+            throw new BadRequestException("Import or create node type SIDE first.");
         }
         StandardOrbat orbat = new StandardOrbat();
         orbat.setName(side.getName());
         orbat.setSideId(side.getId());
-        orbat.setOrbatJson(OrbatSupport.document(List.of(OrbatSupport.rootNode(side.getName(), side.getId(), support.idOf("COUNTRY")))));
+        orbat.setOrbatJson(OrbatSupport.document(List.of(OrbatSupport.rootNode(side.getName(), side.getId(), typeId))));
         orbat.setMetadata(new java.util.LinkedHashMap<>());
         access.currentPrincipal().ifPresent(principal -> orbat.setUpdatedBy(principal.userId()));
         StandardOrbat saved = orbats.saveAndFlush(orbat);

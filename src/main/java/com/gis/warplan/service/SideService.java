@@ -28,7 +28,7 @@ public class SideService {
 
     private static final Logger log = LogManager.getLogger(SideService.class);
 
-    public static final String KIND_COUNTRY = "country";
+    public static final String KIND_SIDE = "side";
     public static final String KIND_ALLIANCE = "alliance";
 
     private final SideRepository sides;
@@ -71,7 +71,7 @@ public class SideService {
     }
 
     /**
-     * Creates a country side and its standard-ORBAT root together. Alliances are created through the game
+     * Creates a side. A standard-ORBAT root is added when the SIDE node type exists. Alliances are created through the game
      * alliance endpoint. A theme is required and must be free. {@code country} is optional association
      * with a real-world country and must be unique when set.
      */
@@ -80,9 +80,9 @@ public class SideService {
         if (access.isSideScoped()) {
             throw new ForbiddenException("A side administrator cannot create sides.");
         }
-        Side side = build(new Side(), KIND_COUNTRY, name, description, colour, icon, themeId, country);
+        Side side = build(new Side(), KIND_SIDE, name, description, colour, icon, themeId, country);
         Side saved = sides.saveAndFlush(side);
-        standardOrbatService.createRootIfAbsent(saved);
+        standardOrbatService.createRootIfAbsent(saved, false);
         log.info("side.created id={} name={}", saved.getId(), saved.getName());
         audit.record("CREATE", "Side", saved.getId(), "Side " + saved.getName() + " created",
                 Map.of("themeId", String.valueOf(saved.getThemeId())));
@@ -134,7 +134,7 @@ public class SideService {
 
     /** The standard-ORBAT root is the side, so it keeps the side's name. */
     private void syncRootName(Side side) {
-        if (!KIND_COUNTRY.equals(side.getKind())) {
+        if (!KIND_SIDE.equals(side.getKind())) {
             return;
         }
         for (StandardOrbat orbat : standardOrbats.findBySideId(side.getId())) {
@@ -155,9 +155,9 @@ public class SideService {
     }
 
     /**
-     * Fills the editable fields; shared with alliance creation. Names are unique among country sides and, for
-     * alliance sides, within their game (set {@code gameId} on the side before calling). Alliance sides never
-     * carry a country; country sides may optionally link one unique real-world {@link Country}.
+     * Fills the editable fields; shared with alliance creation. Names are unique among sides of the same kind
+     * and, for alliance sides, within their game (set {@code gameId} on the side before calling). Alliance sides never
+     * carry a country; sides may optionally link one unique real-world {@link Country}.
      */
     Side build(Side side, String kind, String name, String description, String colour, String icon, Long themeId) {
         return build(side, kind, name, description, colour, icon, themeId, null);
@@ -188,7 +188,7 @@ public class SideService {
     }
 
     /**
-     * Country association is only for country sides. Null on update keeps the existing value; alliance
+     * Country association is only for sides (not alliances). Null on update keeps the existing value; alliance
      * sides always clear it. A country may be allotted to only one side.
      */
     private void applyCountry(Side side, String kind, Country country) {

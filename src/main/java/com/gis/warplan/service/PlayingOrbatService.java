@@ -101,7 +101,7 @@ public class PlayingOrbatService {
         Game game = requireGame(gameId);
         Side side = sides.findById(sideId).orElseThrow(() -> new NotFoundException("Side not found."));
         access.requireSideScope(sideId);
-        if (!SideService.KIND_COUNTRY.equals(side.getKind())) {
+        if (!SideService.KIND_SIDE.equals(side.getKind())) {
             throw new BadRequestException("Use the alliance endpoint to create an alliance ORBAT.");
         }
         requireAvailable(gameId, side);
@@ -207,8 +207,8 @@ public class PlayingOrbatService {
         for (Long memberId : members) {
             Side member = sides.findById(memberId)
                     .orElseThrow(() -> new BadRequestException("Side " + memberId + " does not exist."));
-            if (!SideService.KIND_COUNTRY.equals(member.getKind())) {
-                throw new BadRequestException("Side " + member.getName() + " is not a country side.");
+            if (!SideService.KIND_SIDE.equals(member.getKind())) {
+                throw new BadRequestException("Side " + member.getName() + " is not a side.");
             }
             requireAvailable(gameId, member);
             memberSides.add(member);
@@ -231,7 +231,11 @@ public class PlayingOrbatService {
             allianceMembers.save(row);
         }
 
-        Map<String, Object> root = OrbatSupport.rootNode(alliance.getName(), alliance.getId(), support.idOf("ALLIANCE"));
+        Long allianceTypeId = support.idOf(NodeTypeService.CODE_ALLIANCE);
+        if (allianceTypeId == null) {
+            throw new BadRequestException("Import or create node type ALLIANCE first.");
+        }
+        Map<String, Object> root = OrbatSupport.rootNode(alliance.getName(), alliance.getId(), allianceTypeId);
         List<Map<String, Object>> nodes = new ArrayList<>();
         nodes.add(root);
         for (Side member : memberSides) {

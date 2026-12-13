@@ -1,7 +1,7 @@
 package com.gis.warplan.domain;
 
 /**
- * Real-world countries that may be linked to a country side. Each country side may hold at most
+ * Real-world countries that may be linked to a side. Each side may hold at most
  * one value, and each value may be allotted to at most one side.
  */
 public enum Country {

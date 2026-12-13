@@ -339,7 +339,7 @@ class EnumCatalogTest {
     private Side country(String name) {
         Side side = new Side();
         side.setName(name);
-        side.setKind(SideService.KIND_COUNTRY);
+        side.setKind(SideService.KIND_SIDE);
         return sides.save(side);
     }
 

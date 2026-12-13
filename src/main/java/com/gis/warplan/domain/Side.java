@@ -21,12 +21,12 @@ public class Side {
     @Column(nullable = false, length = 120)
     private String name;
 
-    /** country or alliance. */
+    /** side or alliance. */
     @Column(nullable = false, length = 20)
     private String kind;
 
     /**
-     * Real-world country linked to a country side. Null for alliance sides and for country sides
+     * Real-world country linked to a side. Null for alliance sides and for sides
      * that have not been allotted yet. Unique when set so two sides never share a country.
      */
     @Enumerated(EnumType.STRING)
@@ -44,10 +44,10 @@ public class Side {
 
     private Long themeId;
 
-    /** Owning game; required for alliance sides, null for country sides. */
+    /** Owning game; required for alliance sides, null for sides. */
     private Long gameId;
 
-    /** Denormalized from the game; always set from {@code game.getScenarioId()}, null for country sides. */
+    /** Denormalized from the game; always set from {@code game.getScenarioId()}, null for sides. */
     private Long scenarioId;
 
     @Column(nullable = false)

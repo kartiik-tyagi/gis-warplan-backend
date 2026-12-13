@@ -8,7 +8,7 @@ import jakarta.persistence.MappedSuperclass;
 import lombok.Getter;
 import lombok.Setter;
 
-/** Choice tied to a country side. {@code id} is a generated numeric key; the label is unique per side. */
+/** Choice tied to a side. {@code id} is a generated numeric key; the label is unique per side. */
 @MappedSuperclass
 @Getter
 @Setter

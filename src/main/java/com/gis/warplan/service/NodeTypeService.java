@@ -20,6 +20,8 @@ import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
 
@@ -28,21 +30,29 @@ public class NodeTypeService {
 
     private static final Logger log = LogManager.getLogger(NodeTypeService.class);
 
+    public static final String CODE_SIDE = "SIDE";
+    public static final String CODE_ALLIANCE = "ALLIANCE";
+    private static final Set<String> PROTECTED = Set.of(CODE_SIDE, CODE_ALLIANCE);
+    private static final int MAX_CSV_BYTES = 2_000_000;
+
     private final NodeTypeRepository nodeTypes;
     private final StandardOrbatRepository standardOrbats;
     private final PlayingOrbatRepository playingOrbats;
     private final IconService icons;
     private final AccessService access;
     private final AuditService audit;
+    private final ObjectMapper json;
 
     public NodeTypeService(NodeTypeRepository nodeTypes, StandardOrbatRepository standardOrbats,
-            PlayingOrbatRepository playingOrbats, IconService icons, AccessService access, AuditService audit) {
+            PlayingOrbatRepository playingOrbats, IconService icons, AccessService access, AuditService audit,
+            ObjectMapper json) {
         this.nodeTypes = nodeTypes;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
         this.icons = icons;
         this.access = access;
         this.audit = audit;
+        this.json = json;
     }
 
     @Transactional(readOnly = true)
@@ -85,19 +95,19 @@ public class NodeTypeService {
         nodeTypes.findByCode(normalized).filter(other -> !other.getId().equals(id)).ifPresent(other -> {
             throw new ConflictException("A node type with this code already exists.");
         });
-        boolean catalogueOwned = seeded(type);
-        Map<String, Object> stored = catalogueOwned ? null : NodeTypeRules.normalize(properties, normalized, knownCodes(id));
+        if (PROTECTED.contains(type.getCode()) && !type.getCode().equals(normalized)) {
+            throw new ConflictException(type.getCode() + " cannot be renamed. ORBAT roots use this code.");
+        }
+        Map<String, Object> stored = NodeTypeRules.normalize(properties, normalized, knownCodes(id));
         checkIcon(iconPath);
         type.setName(name.trim());
         type.setDescription(blankToNull(description));
         type.setIconPath(blankToNull(iconPath));
-        if (!catalogueOwned) {
-            String previous = type.getCode();
-            type.setCode(normalized);
-            type.setProperties(stored);
-            if (!previous.equals(normalized)) {
-                retargetParentCode(previous, normalized);
-            }
+        String previous = type.getCode();
+        type.setCode(normalized);
+        type.setProperties(stored);
+        if (!previous.equals(normalized)) {
+            retargetParentCode(previous, normalized);
         }
         access.currentPrincipal().ifPresent(principal -> type.setUpdatedBy(principal.userId()));
         NodeType saved = nodeTypes.save(type);
@@ -109,8 +119,8 @@ public class NodeTypeService {
     @Transactional
     public void delete(Long id) {
         NodeType type = get(id);
-        if (seeded(type)) {
-            throw new ConflictException("A seeded node type cannot be deleted.");
+        if (PROTECTED.contains(type.getCode())) {
+            throw new ConflictException(type.getCode() + " cannot be deleted. ORBAT roots use this code.");
         }
         if (inUse(id)) {
             throw new ConflictException("The node type is used by an ORBAT.");
@@ -156,7 +166,7 @@ public class NodeTypeService {
         return codes;
     }
 
-    /** Other types keep working after a code rename. Seeded catalogues are unchanged because their codes cannot change. */
+    /** Other types keep working after a code rename. */
     private void retargetParentCode(String previous, String normalized) {
         for (NodeType other : nodeTypes.findAll()) {
             Map<String, Object> properties = other.getProperties();
@@ -211,8 +221,67 @@ public class NodeTypeService {
         return String.join(", ", holders) + " still list this type as an allowed parent. Edit those node types first.";
     }
 
-    private static boolean seeded(NodeType type) {
-        return type.getProperties() != null && Boolean.TRUE.equals(type.getProperties().get("seeded"));
+    @Transactional(readOnly = true)
+    public String exportCsv() {
+        List<NodeType> rows = new ArrayList<>(nodeTypes.findAll());
+        rows.sort((left, right) -> String.valueOf(left.getCode()).compareToIgnoreCase(String.valueOf(right.getCode())));
+        return NodeTypeCsv.write(rows, json);
+    }
+
+    /**
+     * Adds missing codes and updates codes that are already stored. Types absent from the file stay.
+     * The whole file is rejected when any row is invalid.
+     */
+    @Transactional
+    public ImportResult importCsv(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            throw new BadRequestException("The CSV file is empty.", Map.of("file", "Choose a CSV file."));
+        }
+        if (bytes.length > MAX_CSV_BYTES) {
+            throw new BadRequestException("The CSV file is too large.", Map.of("file", "The file must be 2 MB or smaller."));
+        }
+        String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), json);
+        Map<String, String> iconErrors = new LinkedHashMap<>();
+        for (NodeTypeCsv.Row row : rows) {
+            if (row.iconPath() == null) {
+                continue;
+            }
+            try {
+                icons.read(row.iconPath());
+            } catch (NotFoundException exception) {
+                iconErrors.put("rows[" + row.number() + "].icon_path", "The icon was not found.");
+            }
+        }
+        if (!iconErrors.isEmpty()) {
+            throw new BadRequestException("The node type CSV is not valid.", iconErrors);
+        }
+        int created = 0;
+        int updated = 0;
+        Long actor = access.currentPrincipal().map(principal -> principal.userId()).orElse(null);
+        for (NodeTypeCsv.Row row : rows) {
+            NodeType type = nodeTypes.findByCode(row.code()).orElse(null);
+            if (type == null) {
+                type = new NodeType();
+                type.setCode(row.code());
+                type.setCreatedBy(actor);
+                created++;
+            } else {
+                type.setUpdatedBy(actor);
+                updated++;
+            }
+            type.setName(row.name());
+            type.setDescription(row.description());
+            type.setIconPath(row.iconPath());
+            type.setProperties(row.properties());
+            nodeTypes.save(type);
+        }
+        log.info("node_type.imported created={} updated={}", created, updated);
+        audit.record("IMPORT", "NodeType", null, "Node types imported", Map.of("created", created, "updated", updated));
+        return new ImportResult(created, updated);
+    }
+
+    public record ImportResult(int created, int updated) {
     }
 
     private void checkIcon(String iconPath) {
