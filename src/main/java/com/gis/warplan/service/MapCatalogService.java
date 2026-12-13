@@ -1,10 +1,14 @@
 package com.gis.warplan.service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,32 +62,110 @@ public class MapCatalogService {
 
     @Transactional(readOnly = true)
     public MapConfigSnapshot config() {
+        return config(null);
+    }
+
+    @Transactional(readOnly = true)
+    public MapConfigSnapshot config(Long sideId) {
         GisServer server = servers.findFirstByDefaultServerTrueAndEnabledTrueOrderByIdAsc()
                 .or(() -> servers.findFirstByEnabledTrueOrderByIdAsc())
                 .orElse(null);
         MapViewDefaults view = views.findFirstByOrderByIdAsc().orElseGet(MapCatalogService::blankViewDefaults);
         List<MapLayer> active = layers.findByActiveTrueOrderBySortOrderAscIdAsc();
-        List<GroupConfig> groups = layerGroups.findByActiveTrueOrderBySortOrderAscIdAsc().stream().map(group -> {
-            List<GroupMemberConfig> members = groupMembers.findByGroupIdOrderBySortOrderAscIdAsc(group.getId()).stream()
+        Map<Long, MapLayer> byId = new LinkedHashMap<>();
+        for (MapLayer layer : active) {
+            byId.put(layer.getId(), layer);
+        }
+        List<MapLayerGroup> groupRows = layerGroups.findByActiveTrueOrderBySortOrderAscIdAsc();
+        List<Long> groupIds = groupRows.stream().map(MapLayerGroup::getId).toList();
+        List<MapLayerGroupMember> memberRows = groupIds.isEmpty() ? List.of()
+                : groupMembers.findByGroupIdInOrderBySortOrderAscIdAsc(groupIds);
+        Set<Long> missing = new HashSet<>();
+        for (MapLayerGroupMember member : memberRows) {
+            if (!byId.containsKey(member.getMapLayerId())) {
+                missing.add(member.getMapLayerId());
+            }
+        }
+        if (!missing.isEmpty()) {
+            for (MapLayer layer : layers.findAllById(missing)) {
+                byId.put(layer.getId(), layer);
+            }
+        }
+        Map<Long, List<MapLayerGroupMember>> membersByGroup = new LinkedHashMap<>();
+        for (MapLayerGroupMember member : memberRows) {
+            membersByGroup.computeIfAbsent(member.getGroupId(), key -> new ArrayList<>()).add(member);
+        }
+        List<GroupConfig> groups = groupRows.stream().map(group -> {
+            List<GroupMemberConfig> members = membersByGroup.getOrDefault(group.getId(), List.of()).stream()
                     .map(member -> {
-                        MapLayer layer = layers.findById(member.getMapLayerId()).orElse(null);
+                        MapLayer layer = byId.get(member.getMapLayerId());
                         if (layer == null || !layer.isActive()) {
                             return null;
                         }
-                        return new GroupMemberConfig(layer.getId(), layer.getCode(), layer.getLabel(),
-                                layer.getWmsLayers(), member.getSortOrder(), member.getStyleName(),
-                                layer.isDefaultVisible(), layer.getDefaultOpacity(), layer.isTransparent(),
-                                layer.isBaseLayer(), layer.getMinZoom(), layer.getMaxZoom(),
-                                layer.isFootprintEnabled(), layer.getFootprintMinZoom(), layer.getFootprintMaxZoom(),
-                                layer.getFootprintIcon(), readPoints(layer));
-                    }).filter(java.util.Objects::nonNull).toList();
-            // Groups live in this catalog. The map asks WMS for the member layers, not a GeoServer layer group.
+                        return toMemberConfig(layer, member);
+                    }).filter(Objects::nonNull).toList();
             String wms = members.stream().map(GroupMemberConfig::wmsLayers).filter(name -> name != null && !name.isBlank())
                     .reduce((a, b) -> a + "," + b).orElse("");
             return new GroupConfig(group.getId(), group.getCode(), group.getLabel(), wms, group.getSortOrder(),
-                    group.isDefaultVisible(), group.isTransparent(), group.isBaseLayer(), members);
+                    group.isDefaultVisible(), group.isTransparent(), group.isBaseLayer(), group.getSideIds(), members);
         }).toList();
-        return new MapConfigSnapshot(server, active, view, groups);
+        return filterBySide(new MapConfigSnapshot(server, active, view, groups), sideId);
+    }
+
+    public String configETag(MapConfigSnapshot snapshot) {
+        Instant latest = Instant.EPOCH;
+        if (snapshot.server() != null && snapshot.server().getUpdatedAt() != null) {
+            latest = snapshot.server().getUpdatedAt();
+        }
+        if (snapshot.view() != null && snapshot.view().getUpdatedAt() != null
+                && snapshot.view().getUpdatedAt().isAfter(latest)) {
+            latest = snapshot.view().getUpdatedAt();
+        }
+        int layers = snapshot.layers() == null ? 0 : snapshot.layers().size();
+        int groups = snapshot.groups() == null ? 0 : snapshot.groups().size();
+        for (MapLayer layer : snapshot.layers() == null ? List.<MapLayer>of() : snapshot.layers()) {
+            if (layer.getUpdatedAt() != null && layer.getUpdatedAt().isAfter(latest)) {
+                latest = layer.getUpdatedAt();
+            }
+        }
+        return latest.toEpochMilli() + "-" + layers + "-" + groups;
+    }
+
+    private GroupMemberConfig toMemberConfig(MapLayer layer, MapLayerGroupMember member) {
+        return new GroupMemberConfig(layer.getId(), layer.getCode(), layer.getLabel(), layer.getWmsLayers(),
+                member.getSortOrder(), member.getStyleName(), layer.isDefaultVisible(), layer.getDefaultOpacity(),
+                layer.isTransparent(), layer.isBaseLayer(), layer.getMinZoom(), layer.getMaxZoom(),
+                layer.getCqlFilter(), layer.getViewParams(), layer.getSideIds(), layer.isFootprintEnabled(),
+                layer.getFootprintMinZoom(), layer.getFootprintMaxZoom(), layer.getFootprintIcon(), readPoints(layer));
+    }
+
+    private MapConfigSnapshot filterBySide(MapConfigSnapshot snapshot, Long sideId) {
+        if (sideId == null) {
+            return snapshot;
+        }
+        List<MapLayer> visibleLayers = snapshot.layers().stream()
+                .filter(layer -> allowedForSide(layer.getSideIds(), sideId)).toList();
+        List<GroupConfig> visibleGroups = snapshot.groups().stream()
+                .filter(group -> allowedForSide(group.sideIds(), sideId))
+                .map(group -> new GroupConfig(group.id(), group.code(), group.label(), group.wmsLayers(),
+                        group.sortOrder(), group.defaultVisible(), group.transparent(), group.baseLayer(),
+                        group.sideIds(),
+                        group.members().stream().filter(member -> allowedForSide(member.sideIds(), sideId)).toList()))
+                .toList();
+        return new MapConfigSnapshot(snapshot.server(), visibleLayers, snapshot.view(), visibleGroups);
+    }
+
+    static boolean allowedForSide(String sideIds, Long sideId) {
+        if (sideIds == null || sideIds.isBlank() || sideId == null) {
+            return true;
+        }
+        String wanted = String.valueOf(sideId);
+        for (String part : sideIds.split("[,;\\s]+")) {
+            if (wanted.equals(part.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Transactional(readOnly = true)
@@ -97,14 +179,14 @@ public class MapCatalogService {
     }
 
     @Transactional
-    public GisServer createServer(String code, String name, String wmsUrl, String wfsUrl, String restUrl,
+    public GisServer createServer(String code, String name, String wmsUrl, String wmtsUrl, String wfsUrl, String restUrl,
             String workspaceDefault, Boolean enabled, Boolean defaultServer, String restUsername, String restPassword) {
         String trimmedCode = requireCode(code);
         if (servers.findByCode(trimmedCode).isPresent()) {
             throw new ConflictException("A GIS server with this code already exists.");
         }
         GisServer server = new GisServer();
-        applyServer(server, trimmedCode, name, wmsUrl, wfsUrl, restUrl, workspaceDefault, enabled, defaultServer,
+        applyServer(server, trimmedCode, name, wmsUrl, wmtsUrl, wfsUrl, restUrl, workspaceDefault, enabled, defaultServer,
                 restUsername, restPassword);
         GisServer saved = servers.save(server);
         audit.record("CREATE", "GisServer", saved.getId(), "GIS server " + saved.getCode() + " created", Map.of());
@@ -112,14 +194,14 @@ public class MapCatalogService {
     }
 
     @Transactional
-    public GisServer updateServer(Long id, String code, String name, String wmsUrl, String wfsUrl, String restUrl,
+    public GisServer updateServer(Long id, String code, String name, String wmsUrl, String wmtsUrl, String wfsUrl, String restUrl,
             String workspaceDefault, Boolean enabled, Boolean defaultServer, String restUsername, String restPassword) {
         GisServer server = getServer(id);
         String trimmedCode = requireCode(code);
         servers.findByCode(trimmedCode).filter(other -> !other.getId().equals(id)).ifPresent(other -> {
             throw new ConflictException("A GIS server with this code already exists.");
         });
-        applyServer(server, trimmedCode, name, wmsUrl, wfsUrl, restUrl, workspaceDefault, enabled, defaultServer,
+        applyServer(server, trimmedCode, name, wmsUrl, wmtsUrl, wfsUrl, restUrl, workspaceDefault, enabled, defaultServer,
                 restUsername, restPassword);
         GisServer saved = servers.save(server);
         audit.record("UPDATE", "GisServer", saved.getId(), "GIS server " + saved.getCode() + " updated", Map.of());
@@ -159,6 +241,15 @@ public class MapCatalogService {
             String format, Boolean transparent, Boolean baseLayer, Integer sortOrder, Boolean defaultVisible,
             BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter, String attribution,
             Boolean active) {
+        return createLayer(gisServerId, code, label, groupName, wmsLayers, format, transparent, baseLayer, sortOrder,
+                defaultVisible, defaultOpacity, minZoom, maxZoom, cqlFilter, attribution, active, null, null);
+    }
+
+    @Transactional
+    public MapLayer createLayer(Long gisServerId, String code, String label, String groupName, String wmsLayers,
+            String format, Boolean transparent, Boolean baseLayer, Integer sortOrder, Boolean defaultVisible,
+            BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter, String attribution,
+            Boolean active, String sideIds, String viewParams) {
         requireServer(gisServerId);
         String trimmedCode = requireCode(code);
         if (layers.findByCode(trimmedCode).isPresent()) {
@@ -167,7 +258,7 @@ public class MapCatalogService {
         MapLayer layer = new MapLayer();
         applyLayer(layer, gisServerId, trimmedCode, label, groupName, wmsLayers, format, transparent, baseLayer,
                 sortOrder == null ? nextLayerOrder() : sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom,
-                cqlFilter, attribution, active);
+                cqlFilter, attribution, active, sideIds, viewParams);
         MapLayer saved = layers.save(layer);
         audit.record("CREATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " created", Map.of());
         return saved;
@@ -184,6 +275,15 @@ public class MapCatalogService {
             String wmsLayers, String format, Boolean transparent, Boolean baseLayer, Integer sortOrder,
             Boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
             String attribution, Boolean active) {
+        return updateLayer(id, gisServerId, code, label, groupName, wmsLayers, format, transparent, baseLayer, sortOrder,
+                defaultVisible, defaultOpacity, minZoom, maxZoom, cqlFilter, attribution, active, null, null);
+    }
+
+    @Transactional
+    public MapLayer updateLayer(Long id, Long gisServerId, String code, String label, String groupName,
+            String wmsLayers, String format, Boolean transparent, Boolean baseLayer, Integer sortOrder,
+            Boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
+            String attribution, Boolean active, String sideIds, String viewParams) {
         MapLayer layer = getLayer(id);
         requireServer(gisServerId);
         String trimmedCode = requireCode(code);
@@ -192,7 +292,7 @@ public class MapCatalogService {
         });
         applyLayer(layer, gisServerId, trimmedCode, label, groupName, wmsLayers, format, transparent, baseLayer,
                 sortOrder == null ? layer.getSortOrder() : sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom,
-                cqlFilter, attribution, active);
+                cqlFilter, attribution, active, sideIds, viewParams);
         MapLayer saved = layers.save(layer);
         audit.record("UPDATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " updated", Map.of());
         return saved;
@@ -434,7 +534,7 @@ public class MapCatalogService {
         return saved;
     }
 
-    private void applyServer(GisServer server, String code, String name, String wmsUrl, String wfsUrl, String restUrl,
+    private void applyServer(GisServer server, String code, String name, String wmsUrl, String wmtsUrl, String wfsUrl, String restUrl,
             String workspaceDefault, Boolean enabled, Boolean defaultServer, String restUsername, String restPassword) {
         if (name == null || name.isBlank()) {
             throw new BadRequestException("Name is required.");
@@ -451,6 +551,7 @@ public class MapCatalogService {
         server.setCode(code);
         server.setName(name.trim());
         server.setWmsUrl(wmsUrl.trim());
+        server.setWmtsUrl(blankToNull(wmtsUrl));
         server.setWfsUrl(blankToNull(wfsUrl));
         server.setRestUrl(blankToNull(restUrl));
         server.setWorkspaceDefault(blankToNull(workspaceDefault));
@@ -476,7 +577,7 @@ public class MapCatalogService {
     private void applyLayer(MapLayer layer, Long gisServerId, String code, String label, String groupName,
             String wmsLayers, String format, Boolean transparent, Boolean baseLayer, int sortOrder,
             Boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
-            String attribution, Boolean active) {
+            String attribution, Boolean active, String sideIds, String viewParams) {
         if (label == null || label.isBlank()) {
             throw new BadRequestException("Label is required.");
         }
@@ -501,6 +602,8 @@ public class MapCatalogService {
         layer.setMinZoom(minZoom);
         layer.setMaxZoom(maxZoom);
         layer.setCqlFilter(blankToNull(cqlFilter));
+        layer.setViewParams(blankToNull(viewParams));
+        layer.setSideIds(blankToNull(sideIds));
         layer.setAttribution(blankToNull(attribution));
         layer.setActive(active == null || active);
     }
@@ -701,12 +804,14 @@ public class MapCatalogService {
 
     public record GroupMemberConfig(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
-            Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
+            Integer minZoom, Integer maxZoom, String cqlFilter, String viewParams, String sideIds,
+            boolean footprintEnabled, Integer footprintMinZoom,
             Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints) {
     }
 
     public record GroupConfig(Long id, String code, String label, String wmsLayers, int sortOrder,
-            boolean defaultVisible, boolean transparent, boolean baseLayer, List<GroupMemberConfig> members) {
+            boolean defaultVisible, boolean transparent, boolean baseLayer, String sideIds,
+            List<GroupMemberConfig> members) {
     }
 
     public record MapConfigSnapshot(GisServer server, List<MapLayer> layers, MapViewDefaults view,

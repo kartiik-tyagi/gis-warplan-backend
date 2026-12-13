@@ -7,6 +7,7 @@ import java.util.Map;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -57,9 +58,15 @@ public class MapController {
     }
 
     @GetMapping("/config")
-    public MapConfigResponse config() {
-        access.requirePrincipal();
-        return MapConfigResponse.of(catalog.config(), catalog);
+    public ResponseEntity<MapConfigResponse> config(WebRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
+        Long sideId = access.isAdministrator() ? null : access.homeSideId();
+        MapConfigSnapshot snapshot = catalog.config(sideId);
+        String etag = catalog.configETag(snapshot);
+        if (request.checkNotModified(etag)) {
+            return null;
+        }
+        return ResponseEntity.ok().eTag(etag).body(MapConfigResponse.of(snapshot, catalog));
     }
 
     @GetMapping("/servers")
@@ -71,8 +78,8 @@ public class MapController {
     @PostMapping("/servers")
     public ResponseEntity<GisServerResponse> createServer(@Valid @RequestBody GisServerRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
-        GisServer server = catalog.createServer(request.code(), request.name(), request.wmsUrl(), request.wfsUrl(),
-                request.restUrl(), request.workspaceDefault(), request.enabled(), request.defaultServer(),
+        GisServer server = catalog.createServer(request.code(), request.name(), request.wmsUrl(), request.wmtsUrl(),
+                request.wfsUrl(), request.restUrl(), request.workspaceDefault(), request.enabled(), request.defaultServer(),
                 request.restUsername(), request.restPassword());
         return ResponseEntity.status(HttpStatus.CREATED).body(GisServerResponse.of(server));
     }
@@ -81,7 +88,7 @@ public class MapController {
     public GisServerResponse updateServer(@PathVariable Long id, @Valid @RequestBody GisServerRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         return GisServerResponse.of(catalog.updateServer(id, request.code(), request.name(), request.wmsUrl(),
-                request.wfsUrl(), request.restUrl(), request.workspaceDefault(), request.enabled(),
+                request.wmtsUrl(), request.wfsUrl(), request.restUrl(), request.workspaceDefault(), request.enabled(),
                 request.defaultServer(), request.restUsername(), request.restPassword()));
     }
 
@@ -111,7 +118,8 @@ public class MapController {
         MapLayer layer = catalog.createLayer(request.gisServerId(), request.code(), request.label(),
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
-                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
+                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active(), request.sideIds(),
+                request.viewParams());
         layer = catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
                 request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints());
         return ResponseEntity.status(HttpStatus.CREATED).body(layerResponse(layer));
@@ -124,7 +132,8 @@ public class MapController {
         MapLayer layer = catalog.updateLayer(id, request.gisServerId(), request.code(), request.label(),
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
-                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
+                request.maxZoom(), request.cqlFilter(), request.attribution(), request.active(), request.sideIds(),
+                request.viewParams());
         return layerResponse(catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
                 request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints()));
     }
@@ -199,6 +208,7 @@ public class MapController {
             @NotBlank @Size(max = 64) String code,
             @NotBlank @Size(max = 120) String name,
             @NotBlank @Size(max = 500) String wmsUrl,
+            @Size(max = 500) String wmtsUrl,
             @Size(max = 500) String wfsUrl,
             @Size(max = 500) String restUrl,
             @Size(max = 120) String workspaceDefault,
@@ -223,6 +233,8 @@ public class MapController {
             Integer minZoom,
             Integer maxZoom,
             @Size(max = 500) String cqlFilter,
+            @Size(max = 500) String viewParams,
+            @Size(max = 255) String sideIds,
             @Size(max = 255) String attribution,
             Boolean active,
             Boolean footprintEnabled,
@@ -251,22 +263,25 @@ public class MapController {
 
     public record GroupMemberResponse(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
-            Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
+            Integer minZoom, Integer maxZoom, String cqlFilter, String viewParams, String sideIds,
+            boolean footprintEnabled, Integer footprintMinZoom,
             Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints) {
         static GroupMemberResponse of(MapCatalogService.GroupMemberConfig member) {
             return new GroupMemberResponse(member.id(), member.code(), member.label(), member.wmsLayers(),
                     member.sortOrder(), member.styleName(), member.defaultVisible(), member.defaultOpacity(),
                     member.transparent(), member.baseLayer(), member.minZoom(), member.maxZoom(),
+                    member.cqlFilter(), member.viewParams(), member.sideIds(),
                     member.footprintEnabled(), member.footprintMinZoom(), member.footprintMaxZoom(),
                     member.footprintIcon(), member.footprintPoints() == null ? List.of() : member.footprintPoints());
         }
     }
 
     public record GroupResponse(Long id, String code, String label, String wmsLayers, int sortOrder,
-            boolean defaultVisible, boolean transparent, boolean baseLayer, List<GroupMemberResponse> members) {
+            boolean defaultVisible, boolean transparent, boolean baseLayer, String sideIds,
+            List<GroupMemberResponse> members) {
         static GroupResponse of(MapCatalogService.GroupConfig group) {
             return new GroupResponse(group.id(), group.code(), group.label(), group.wmsLayers(), group.sortOrder(),
-                    group.defaultVisible(), group.transparent(), group.baseLayer(),
+                    group.defaultVisible(), group.transparent(), group.baseLayer(), group.sideIds(),
                     group.members().stream().map(GroupMemberResponse::of).toList());
         }
     }
@@ -284,19 +299,21 @@ public class MapController {
         }
     }
 
-    public record GisServerPublic(Long id, String code, String name, String wmsUrl, String wfsUrl,
+    public record GisServerPublic(Long id, String code, String name, String wmsUrl, String wmtsUrl, String wfsUrl,
             String workspaceDefault, boolean enabled, boolean defaultServer) {
         static GisServerPublic of(GisServer server) {
             return new GisServerPublic(server.getId(), server.getCode(), server.getName(), server.getWmsUrl(),
-                    server.getWfsUrl(), server.getWorkspaceDefault(), server.isEnabled(), server.isDefaultServer());
+                    server.getWmtsUrl(), server.getWfsUrl(), server.getWorkspaceDefault(), server.isEnabled(),
+                    server.isDefaultServer());
         }
     }
 
-    public record GisServerResponse(Long id, String code, String name, String wmsUrl, String wfsUrl, String restUrl,
+    public record GisServerResponse(Long id, String code, String name, String wmsUrl, String wmtsUrl, String wfsUrl, String restUrl,
             String restUsername, boolean restConfigured, String workspaceDefault, boolean enabled, boolean defaultServer,
             Instant createdAt, Instant updatedAt) {
         static GisServerResponse of(GisServer server) {
             return new GisServerResponse(server.getId(), server.getCode(), server.getName(), server.getWmsUrl(),
+                    server.getWmtsUrl(),
                     server.getWfsUrl(), server.getRestUrl(), server.getRestUsername(),
                     MapCatalogService.restConfigured(server), server.getWorkspaceDefault(), server.isEnabled(),
                     server.isDefaultServer(), server.getCreatedAt(), server.getUpdatedAt());
@@ -306,14 +323,16 @@ public class MapController {
     public record MapLayerResponse(Long id, Long gisServerId, String code, String label, String groupName,
             String wmsLayers, String format, boolean transparent, boolean baseLayer, int sortOrder,
             boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
-            String attribution, boolean active, boolean footprintEnabled, Integer footprintMinZoom,
+            String viewParams, String sideIds, String attribution, boolean active, boolean footprintEnabled,
+            Integer footprintMinZoom,
             Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints,
             Instant createdAt, Instant updatedAt) {
         static MapLayerResponse of(MapLayer layer, List<Map<String, Double>> footprintPoints) {
             return new MapLayerResponse(layer.getId(), layer.getGisServerId(), layer.getCode(), layer.getLabel(),
                     layer.getGroupName(), layer.getWmsLayers(), layer.getFormat(), layer.isTransparent(),
                     layer.isBaseLayer(), layer.getSortOrder(), layer.isDefaultVisible(), layer.getDefaultOpacity(),
-                    layer.getMinZoom(), layer.getMaxZoom(), layer.getCqlFilter(), layer.getAttribution(),
+                    layer.getMinZoom(), layer.getMaxZoom(), layer.getCqlFilter(), layer.getViewParams(),
+                    layer.getSideIds(), layer.getAttribution(),
                     layer.isActive(), layer.isFootprintEnabled(), layer.getFootprintMinZoom(),
                     layer.getFootprintMaxZoom(), layer.getFootprintIcon(),
                     footprintPoints == null ? List.of() : footprintPoints, layer.getCreatedAt(), layer.getUpdatedAt());

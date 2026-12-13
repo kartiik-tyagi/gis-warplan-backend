@@ -26,6 +26,9 @@ public class GisServer {
     private String wmsUrl;
 
     @Column(length = 500)
+    private String wmtsUrl;
+
+    @Column(length = 500)
     private String wfsUrl;
 
     @Column(length = 500)

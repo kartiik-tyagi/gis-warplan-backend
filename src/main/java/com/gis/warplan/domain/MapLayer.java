@@ -57,6 +57,13 @@ public class MapLayer {
     @Column(length = 500)
     private String cqlFilter;
 
+    @Column(length = 500)
+    private String viewParams;
+
+    /** Comma-separated side ids allowed to see this layer. Blank means every side. */
+    @Column(length = 255)
+    private String sideIds;
+
     @Column(length = 255)
     private String attribution;
 

@@ -96,6 +96,13 @@ public class AccessService {
                 .orElse(false);
     }
 
+    /** Home side for map CQL and catalog visibility (not the administered-side assignment). */
+    @Transactional(readOnly = true)
+    public Long homeSideId() {
+        UserPrincipal principal = requirePrincipal();
+        return users.findById(principal.userId()).map(allotment::homeSideId).orElse(null);
+    }
+
     /** The side the caller administers, read fresh from the database. */
     @Transactional(readOnly = true)
     public Long administeredSideId() {

@@ -59,8 +59,9 @@ Important words (plain English)
   Layer group
       A named bundle of layers that lives only in Warplan. GeoServer never sees
       it. Turning the group on shows its layers; you can still switch single
-      members on and off. Each layer keeps its own tiles, so switching one
-      layer never reloads the others.
+      members on and off. The map combines layers that share opacity into
+      one GeoServer request so the picture stays smooth. Toggling one member
+      only reloads that combined request.
 
   Draw order
       Which layer is painted over which. One rule everywhere: the top of a list
@@ -785,6 +786,34 @@ E. Something failed in a big job
   6. Only then run large bulk jobs (dozens of layers).
 
 When in doubt: Test REST first, dry-run second, publish third.
+
+
+================================================================================
+20. Operations notes (GeoServer, not a user limit)
+================================================================================
+
+Warplan never loads 200 GB rasters into the browser. The browser asks GeoServer
+only for tiles in the current view. There is no product cap on how many catalog
+layers you may switch on.
+
+Warplan publish still has a file-size limit (about 512 MiB). Huge rasters belong
+on GeoServer as a mosaic, ImagePyramid, or COG, then Import them into the
+catalog.
+
+When you control GeoServer:
+
+  - Turn on GeoWebCache / WMTS and put the WMTS URL on the Map Server record.
+    Combined overlays (several layers, CQL, or VIEWPARAMS) still use WMS.
+  - Seed common zooms for the exercise area.
+  - Store heavy rasters as COG or ImagePyramid, not one uncached GeoTIFF GetMap.
+
+The browser talks to GeoServer WMS/WMTS directly. Map Filters hide layers by
+side, and CQL / VIEWPARAMS can include {sideId} / {sideCode}. That is not a
+substitute for GeoServer layer security. Lock layers down on GeoServer as well.
+
+Min zoom on a layer is the level of detail: when zoomed out, the layer is off
+and its footprint marks stand in. That is how 200 layers can all be “on”
+without 200 full-resolution rasters every frame.
 
 
 ================================================================================

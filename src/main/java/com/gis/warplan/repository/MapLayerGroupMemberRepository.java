@@ -11,6 +11,8 @@ public interface MapLayerGroupMemberRepository extends JpaRepository<MapLayerGro
 
     List<MapLayerGroupMember> findByGroupIdOrderBySortOrderAscIdAsc(Long groupId);
 
+    List<MapLayerGroupMember> findByGroupIdInOrderBySortOrderAscIdAsc(List<Long> groupIds);
+
     Optional<MapLayerGroupMember> findByGroupIdAndMapLayerId(Long groupId, Long mapLayerId);
 
     void deleteByGroupId(Long groupId);

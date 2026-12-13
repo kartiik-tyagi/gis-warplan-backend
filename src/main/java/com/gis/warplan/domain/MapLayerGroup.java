@@ -43,6 +43,10 @@ public class MapLayerGroup {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** Comma-separated side ids allowed to see this group. Blank means every side. */
+    @Column(length = 255)
+    private String sideIds;
+
     @Column(nullable = false)
     private Instant createdAt;
 

@@ -62,6 +62,14 @@ public class MapLayerGroupService {
     public MapLayerGroup create(Long gisServerId, String code, String label, String gsLayerGroupName, Integer sortOrder,
             Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer,
             List<MemberInput> memberInputs, boolean syncToGeoServer) {
+        return create(gisServerId, code, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
+                baseLayer, null, memberInputs, syncToGeoServer);
+    }
+
+    @Transactional
+    public MapLayerGroup create(Long gisServerId, String code, String label, String gsLayerGroupName, Integer sortOrder,
+            Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer, String sideIds,
+            List<MemberInput> memberInputs, boolean syncToGeoServer) {
         catalog.getServer(gisServerId);
         String trimmed = requireCode(code);
         if (groups.findByCodeIgnoreCase(trimmed).isPresent()) {
@@ -74,6 +82,7 @@ public class MapLayerGroupService {
         MapLayerGroup group = new MapLayerGroup();
         apply(group, gisServerId, trimmed, label, sortOrder == null ? nextGroupOrder() : sortOrder, defaultVisible,
                 active, transparent, baseLayer);
+        group.setSideIds(blankToNull(sideIds));
         MapLayerGroup saved = groups.save(group);
         replaceMembers(saved, memberInputs);
         audit.record("CREATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " created", Map.of());
@@ -84,6 +93,14 @@ public class MapLayerGroupService {
     public MapLayerGroup update(Long id, Long gisServerId, String code, String label, String gsLayerGroupName,
             Integer sortOrder, Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer,
             List<MemberInput> memberInputs, boolean syncToGeoServer) {
+        return update(id, gisServerId, code, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
+                baseLayer, null, memberInputs, syncToGeoServer);
+    }
+
+    @Transactional
+    public MapLayerGroup update(Long id, Long gisServerId, String code, String label, String gsLayerGroupName,
+            Integer sortOrder, Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer,
+            String sideIds, List<MemberInput> memberInputs, boolean syncToGeoServer) {
         MapLayerGroup group = get(id);
         catalog.getServer(gisServerId);
         String trimmed = requireCode(code);
@@ -99,6 +116,7 @@ public class MapLayerGroupService {
         }
         apply(group, gisServerId, trimmed, label, sortOrder == null ? group.getSortOrder() : sortOrder, defaultVisible,
                 active, transparent, baseLayer);
+        group.setSideIds(blankToNull(sideIds));
         MapLayerGroup saved = groups.save(group);
         if (memberInputs != null) {
             replaceMembers(saved, memberInputs);
