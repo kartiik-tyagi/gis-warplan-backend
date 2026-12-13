@@ -17,6 +17,9 @@ import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.domain.Side;
 import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.ForbiddenException;
@@ -42,15 +45,17 @@ public class StandardOrbatService {
     private final AccessService access;
     private final AuditService audit;
     private final ObjectMapper objectMapper;
+    private final DomainEventPublisher realtime;
 
     public StandardOrbatService(StandardOrbatRepository orbats, SideRepository sides, OrbatSupport support,
-            AccessService access, AuditService audit, ObjectMapper objectMapper) {
+            AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime) {
         this.orbats = orbats;
         this.sides = sides;
         this.support = support;
         this.access = access;
         this.audit = audit;
         this.objectMapper = objectMapper;
+        this.realtime = realtime;
     }
 
     @Transactional(readOnly = true)
@@ -174,6 +179,9 @@ public class StandardOrbatService {
                 saved.getVersion(), !treeChanged);
         audit.record("UPDATE", "StandardOrbat", saved.getId(), "Standard ORBAT saved for side " + sideId,
                 Map.of("sideId", sideId, "nodes", nodes, "version", saved.getVersion(), "metadataOnly", !treeChanged));
+        realtime.emit(RealtimeEventTypes.STANDARD_ORBAT_UPDATED, "StandardOrbat", saved.getId(), null, sideId,
+                saved.getVersion(), "Standard ORBAT for this side was updated.", Map.of("name", saved.getName()),
+                Audience.standardOrbat(sideId));
         return saved;
     }
 

@@ -27,6 +27,9 @@ import com.gis.warplan.repository.MoonPhaseRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.ScenarioRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -55,13 +58,15 @@ public class ScenarioService {
     private final NationalMilitaryAimService aims;
     private final ExerciseDocumentFileService documentFiles;
     private final CoscInstructionService coscInstructions;
+    private final DomainEventPublisher realtime;
 
     public ScenarioService(ScenarioRepository scenarios, GameRepository games, MoonPhaseRepository moonPhases,
             PlayingOrbatRepository playingOrbats,
             AppUserRepository users, SideRepository sides, AllianceMemberRepository allianceMembers,
             AccessService access, AuditService audit, ScenarioAttachmentService attachments,
             ActivationService activation, RmExecutiveDirectiveService directives, NationalMilitaryAimService aims,
-            ExerciseDocumentFileService documentFiles, CoscInstructionService coscInstructions) {
+            ExerciseDocumentFileService documentFiles, CoscInstructionService coscInstructions,
+            DomainEventPublisher realtime) {
         this.scenarios = scenarios;
         this.games = games;
         this.moonPhases = moonPhases;
@@ -77,6 +82,7 @@ public class ScenarioService {
         this.aims = aims;
         this.documentFiles = documentFiles;
         this.coscInstructions = coscInstructions;
+        this.realtime = realtime;
     }
 
     public ExerciseDocumentFileService.LegacyAttachment scenarioLegacy(Scenario scenario) {
@@ -171,6 +177,9 @@ public class ScenarioService {
         activation.reconcile();
         log.info("scenario.activated id={}", id);
         audit.record("ACTIVATE", "Scenario", id, "Scenario " + scenario.getName() + " activated", Map.of());
+        realtime.emit(RealtimeEventTypes.SCENARIO_ACTIVATED, "Scenario", id, null, null, null,
+                "Scenario " + scenario.getName() + " was activated.", Map.of("name", scenario.getName()),
+                Audience.allAuthenticated());
         return scenario;
     }
 
@@ -193,6 +202,8 @@ public class ScenarioService {
         log.info("exercise.deactivated scenarios={} games={}", scenariosCleared, gamesCleared);
         audit.record("DEACTIVATE", "Scenario", null, "No active scenario or game",
                 Map.of("scenariosCleared", scenariosCleared, "gamesCleared", gamesCleared));
+        realtime.emit(RealtimeEventTypes.SCENARIO_DEACTIVATED, "Scenario", null, null, null, null,
+                "The active scenario was cleared.", Map.of(), Audience.allAuthenticated());
     }
 
     /**
@@ -206,6 +217,8 @@ public class ScenarioService {
         activation.reconcile();
         log.info("games.deactivated count={}", gamesCleared);
         audit.record("DEACTIVATE", "Game", null, "No active game", Map.of("gamesCleared", gamesCleared));
+        realtime.emit(RealtimeEventTypes.GAME_DEACTIVATED, "Game", null, null, null, null,
+                "The active game was cleared.", Map.of(), Audience.allAuthenticated());
     }
 
     // ---- games
@@ -306,6 +319,9 @@ public class ScenarioService {
         log.info("game.activated id={} scenarioId={}", id, scenario.getId());
         audit.record("ACTIVATE", "Game", id, "Game " + game.getName() + " activated",
                 Map.of("scenarioId", scenario.getId()));
+        realtime.emit(RealtimeEventTypes.GAME_ACTIVATED, "Game", id, id, null, null,
+                "Game " + game.getName() + " was activated.",
+                Map.of("name", game.getName(), "scenarioId", scenario.getId()), Audience.allAuthenticated());
         return saved;
     }
 

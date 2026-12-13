@@ -1,6 +1,7 @@
 package com.gis.warplan.service;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,9 @@ import com.gis.warplan.repository.GameRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.ScenarioRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.repository.UserSessionRepository;
 
 /**
@@ -45,9 +49,11 @@ public class ActivationService {
     private final SideRepository sides;
     private final UserSessionRepository sessions;
     private final AccessService access;
+    private final DomainEventPublisher realtime;
 
     public ActivationService(ScenarioRepository scenarios, GameRepository games, PlayingOrbatRepository playingOrbats,
-            AppUserRepository users, SideRepository sides, UserSessionRepository sessions, AccessService access) {
+            AppUserRepository users, SideRepository sides, UserSessionRepository sessions, AccessService access,
+            DomainEventPublisher realtime) {
         this.scenarios = scenarios;
         this.games = games;
         this.playingOrbats = playingOrbats;
@@ -55,6 +61,7 @@ public class ActivationService {
         this.sides = sides;
         this.sessions = sessions;
         this.access = access;
+        this.realtime = realtime;
     }
 
     @Transactional(readOnly = true)
@@ -88,6 +95,8 @@ public class ActivationService {
         Map<Long, Boolean> allianceBySide = new HashMap<>();
         int activated = 0;
         int cleared = 0;
+        List<Long> refreshedIds = new ArrayList<>();
+        List<Long> revokedIds = new ArrayList<>();
         for (AppUser user : marked) {
             Optional<Seat> seat = locate(user.getStandardNodeId(), finalized, allianceBySide);
             boolean wasActive = user.isActive();
@@ -103,6 +112,7 @@ public class ActivationService {
                 user.setPlayingNodeId(found.nodeId());
                 users.save(user);
                 activated++;
+                refreshedIds.add(user.getId());
             } else if (wasActive || user.getPlayingOrbatId() != null || user.getPlayingNodeId() != null) {
                 user.setActive(false);
                 user.setPlayingOrbatId(null);
@@ -110,11 +120,22 @@ public class ActivationService {
                 users.save(user);
                 if (wasActive) {
                     revokeSessions(user.getId());
+                    revokedIds.add(user.getId());
+                } else {
+                    refreshedIds.add(user.getId());
                 }
                 cleared++;
             }
         }
         log.info("participation.reconciled marked={} activated={} cleared={}", marked.size(), activated, cleared);
+        if (!refreshedIds.isEmpty()) {
+            realtime.emit(RealtimeEventTypes.SESSION_REFRESHED, "AppUser", null, null, null, null,
+                    "Your seat or work status changed.", Map.of(), Audience.users(refreshedIds));
+        }
+        for (Long userId : revokedIds) {
+            realtime.emit(RealtimeEventTypes.SESSION_REVOKED, "AppUser", userId, null, null, null,
+                    "Your session was ended.", Map.of(), Audience.user(userId));
+        }
     }
 
     /** The active scenario, when one is selected. */

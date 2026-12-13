@@ -16,6 +16,9 @@ import com.gis.warplan.domain.MapLayerGroupMember;
 import com.gis.warplan.repository.MapLayerGroupMemberRepository;
 import com.gis.warplan.repository.MapLayerGroupRepository;
 import com.gis.warplan.repository.MapLayerRepository;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -28,14 +31,21 @@ public class MapLayerGroupService {
     private final MapLayerRepository layers;
     private final MapCatalogService catalog;
     private final AuditService audit;
+    private final DomainEventPublisher realtime;
 
     public MapLayerGroupService(MapLayerGroupRepository groups, MapLayerGroupMemberRepository members,
-            MapLayerRepository layers, MapCatalogService catalog, AuditService audit) {
+            MapLayerRepository layers, MapCatalogService catalog, AuditService audit, DomainEventPublisher realtime) {
         this.groups = groups;
         this.members = members;
         this.layers = layers;
         this.catalog = catalog;
         this.audit = audit;
+        this.realtime = realtime;
+    }
+
+    private void notifyMap(Long id, String message) {
+        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayerGroup", id, null, null, null, message, Map.of(),
+                Audience.map());
     }
 
     @Transactional(readOnly = true)
@@ -86,6 +96,7 @@ public class MapLayerGroupService {
         MapLayerGroup saved = groups.save(group);
         replaceMembers(saved, memberInputs);
         audit.record("CREATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " created", Map.of());
+        notifyMap(saved.getId(), "A layer group was created.");
         return saved;
     }
 
@@ -122,6 +133,7 @@ public class MapLayerGroupService {
             replaceMembers(saved, memberInputs);
         }
         audit.record("UPDATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " updated", Map.of());
+        notifyMap(saved.getId(), "A layer group was updated.");
         return saved;
     }
 
@@ -131,6 +143,7 @@ public class MapLayerGroupService {
         members.deleteByGroupId(id);
         groups.delete(group);
         audit.record("DELETE", "MapLayerGroup", id, "Layer group " + group.getCode() + " deleted", Map.of());
+        notifyMap(id, "A layer group was deleted.");
     }
 
     @Transactional
@@ -198,6 +211,7 @@ public class MapLayerGroupService {
         members.saveAll(MapCatalogService.renumberTopFirst(ordered, MapLayerGroupMember::getSortOrder,
                 MapLayerGroupMember::setSortOrder));
         audit.record("UPDATE", "MapLayerGroup", group.getId(), "Layer order changed in " + group.getCode(), Map.of());
+        notifyMap(group.getId(), "Layer group order changed.");
     }
 
     /**

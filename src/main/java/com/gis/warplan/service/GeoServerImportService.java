@@ -20,6 +20,9 @@ import com.gis.warplan.repository.GsStyleRepository;
 import com.gis.warplan.repository.MapLayerRepository;
 import com.gis.warplan.service.geoserver.GeoServerRestClient;
 import com.gis.warplan.service.geoserver.GeoServerRestClient.Connection;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 
 @Service
@@ -32,10 +35,11 @@ public class GeoServerImportService {
     private final GeoServerRestClient client;
     private final GsStyleRepository styles;
     private final AuditService audit;
+    private final DomainEventPublisher realtime;
 
     public GeoServerImportService(MapCatalogService catalog, MapLayerRepository layers, MapLayerGroupService groups,
             GeoServerConnectionService connections, GeoServerRestClient client, GsStyleRepository styles,
-            AuditService audit) {
+            AuditService audit, DomainEventPublisher realtime) {
         this.catalog = catalog;
         this.layers = layers;
         this.groups = groups;
@@ -43,6 +47,7 @@ public class GeoServerImportService {
         this.client = client;
         this.styles = styles;
         this.audit = audit;
+        this.realtime = realtime;
     }
 
     @Transactional(readOnly = true)
@@ -264,6 +269,8 @@ public class GeoServerImportService {
         }
         audit.record("IMPORT", "MapLayer", null,
                 "Imported " + imported + " layers (" + skipped + " skipped, " + grouped + " groups)", Map.of());
+        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayer", null, null, null, null,
+                "GeoServer layers were imported.", Map.of(), Audience.map());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("imported", imported);
         result.put("skipped", skipped);
@@ -311,6 +318,8 @@ public class GeoServerImportService {
         }
         audit.record("IMPORT", "MapLayerGroup", null,
                 "Imported " + imported + " layer groups (" + refreshed + " refreshed)", Map.of());
+        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayerGroup", null, null, null, null,
+                "GeoServer layer groups were imported.", Map.of(), Audience.map());
         return Map.of("imported", imported, "refreshed", refreshed, "groupIds", ids);
     }
 
@@ -425,7 +434,10 @@ public class GeoServerImportService {
         style.setGisServerId(gisServerId);
         style.setName(name.trim());
         style.setWorkspace(ws);
-        return styles.save(style);
+        GsStyle saved = styles.save(style);
+        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "GsStyle", saved.getId(), null, null, null,
+                "A GeoServer style was uploaded.", Map.of(), Audience.map());
+        return saved;
     }
 
     @Transactional(readOnly = true)

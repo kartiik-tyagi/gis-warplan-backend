@@ -28,6 +28,9 @@ import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.UserSessionRepository;
 import com.gis.warplan.security.UserPrincipal;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.ForbiddenException;
@@ -47,11 +50,12 @@ public class UserService {
     private final AccessService access;
     private final AuditService audit;
     private final ActivationService activation;
+    private final DomainEventPublisher realtime;
 
     public UserService(AppUserRepository users, RoleRepository roles, FunctionalityRepository functionalities,
             StandardOrbatRepository standardOrbats, SideRepository sides, UserSessionRepository sessions,
             PasswordEncoder passwordEncoder, ThemeAllotmentService allotment, AccessService access, AuditService audit,
-            ActivationService activation) {
+            ActivationService activation, DomainEventPublisher realtime) {
         this.users = users;
         this.roles = roles;
         this.functionalities = functionalities;
@@ -63,6 +67,7 @@ public class UserService {
         this.access = access;
         this.audit = audit;
         this.activation = activation;
+        this.realtime = realtime;
     }
 
     @Transactional
@@ -423,11 +428,17 @@ public class UserService {
 
     private void revokeSessions(Long userId) {
         Instant now = Instant.now();
+        boolean any = false;
         for (UserSession session : sessions.findByUserId(userId)) {
             if (session.getRevokedAt() == null) {
                 session.setRevokedAt(now);
                 sessions.save(session);
+                any = true;
             }
+        }
+        if (any) {
+            realtime.emit(RealtimeEventTypes.SESSION_REVOKED, "AppUser", userId, null, null, null,
+                    "Your session was ended.", Map.of(), Audience.user(userId));
         }
     }
 

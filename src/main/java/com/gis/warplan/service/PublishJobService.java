@@ -22,6 +22,9 @@ import com.gis.warplan.domain.PublishJobItem;
 import com.gis.warplan.repository.PublishJobItemRepository;
 import com.gis.warplan.repository.PublishJobRepository;
 import com.gis.warplan.service.geoserver.GeoServerRestClient;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.NotFoundException;
 
@@ -36,10 +39,11 @@ public class PublishJobService {
     private final WarplanProperties properties;
     private final AuditService audit;
     private final AccessService access;
+    private final DomainEventPublisher realtime;
 
     public PublishJobService(PublishJobRepository jobs, PublishJobItemRepository items, MapCatalogService catalog,
             GeoServerConnectionService connections, GeoServerRestClient client, WarplanProperties properties,
-            AuditService audit, AccessService access) {
+            AuditService audit, AccessService access, DomainEventPublisher realtime) {
         this.jobs = jobs;
         this.items = items;
         this.catalog = catalog;
@@ -48,6 +52,18 @@ public class PublishJobService {
         this.properties = properties;
         this.audit = audit;
         this.access = access;
+        this.realtime = realtime;
+    }
+
+    void notifyJob(PublishJob job, String message) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("status", job.getStatus());
+        details.put("totalItems", job.getTotalItems());
+        details.put("succeededItems", job.getSucceededItems());
+        details.put("failedItems", job.getFailedItems());
+        details.put("skippedItems", job.getSkippedItems());
+        realtime.emit(RealtimeEventTypes.PUBLISH_JOB_UPDATED, "PublishJob", job.getId(), null, null, null, message,
+                details, Audience.publish());
     }
 
     @Transactional(readOnly = true)
@@ -186,6 +202,7 @@ public class PublishJobService {
         jobs.save(job);
         audit.record("CREATE", "PublishJob", job.getId(), "Publish job created with " + job.getTotalItems() + " items",
                 Map.of());
+        notifyJob(job, "Publish job " + job.getId() + " was queued.");
         return job;
     }
 
@@ -223,6 +240,7 @@ public class PublishJobService {
         }
         jobs.save(job);
         audit.record("CREATE", "PublishJob", job.getId(), "PostGIS publish job created", Map.of());
+        notifyJob(job, "Publish job " + job.getId() + " was queued.");
         return job;
     }
 
@@ -240,7 +258,9 @@ public class PublishJobService {
                 items.save(item);
             }
         }
-        return jobs.save(job);
+        PublishJob saved = jobs.save(job);
+        notifyJob(saved, "Publish job " + saved.getId() + " was cancelled.");
+        return saved;
     }
 
     @Transactional
@@ -260,7 +280,9 @@ public class PublishJobService {
         job.setStatus(PublishJob.QUEUED);
         job.setFailedItems(0);
         job.setMessage("Retrying failed items.");
-        return jobs.save(job);
+        PublishJob saved = jobs.save(job);
+        notifyJob(saved, "Publish job " + saved.getId() + " is retrying failed items.");
+        return saved;
     }
 
     private PublishJob newJob(GisServer server, String workspace, String overwritePolicy, String defaultCrs, int total,

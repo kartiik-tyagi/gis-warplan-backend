@@ -1,5 +1,6 @@
 package com.gis.warplan.repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -16,4 +17,6 @@ public interface UserSessionRepository extends JpaRepository<UserSession, Long> 
     List<UserSession> findByUserId(Long userId);
 
     Page<UserSession> findByUserId(Long userId, Pageable pageable);
+
+    List<UserSession> findByRevokedAtIsNullAndExpiresAtAfter(Instant now);
 }

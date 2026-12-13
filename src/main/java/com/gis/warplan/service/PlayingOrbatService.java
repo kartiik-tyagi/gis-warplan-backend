@@ -30,6 +30,9 @@ import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.security.UserPrincipal;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.ForbiddenException;
@@ -52,11 +55,12 @@ public class PlayingOrbatService {
     private final AccessService access;
     private final AuditService audit;
     private final ActivationService activation;
+    private final DomainEventPublisher realtime;
 
     public PlayingOrbatService(PlayingOrbatRepository playingOrbats, StandardOrbatRepository standardOrbats,
             GameRepository games, SideRepository sides, AllianceMemberRepository allianceMembers,
             AppUserRepository users, SideService sideService, OrbatSupport support, AccessService access,
-            AuditService audit, ActivationService activation) {
+            AuditService audit, ActivationService activation, DomainEventPublisher realtime) {
         this.playingOrbats = playingOrbats;
         this.standardOrbats = standardOrbats;
         this.games = games;
@@ -68,6 +72,7 @@ public class PlayingOrbatService {
         this.access = access;
         this.audit = audit;
         this.activation = activation;
+        this.realtime = realtime;
     }
 
     @Transactional(readOnly = true)
@@ -120,6 +125,9 @@ public class PlayingOrbatService {
         log.info("playing_orbat.replicated id={} gameId={} sideId={}", saved.getId(), gameId, sideId);
         audit.record("CREATE", "PlayingOrbat", saved.getId(), "Playing ORBAT replicated for " + side.getName(),
                 Map.of("gameId", gameId, "scenarioId", String.valueOf(game.getScenarioId()), "sideId", sideId));
+        realtime.emit(RealtimeEventTypes.PLAYING_ORBAT_CREATED, "PlayingOrbat", saved.getId(), gameId, sideId,
+                saved.getVersion(), "Playing ORBAT " + saved.getName() + " was created.",
+                Map.of("name", saved.getName()), Audience.playingOrbat(saved.getId(), gameId, sideId));
         return saved;
     }
 
@@ -165,6 +173,16 @@ public class PlayingOrbatService {
                 saved.getId(), "Playing ORBAT " + saved.getName() + " saved as " + status,
                 Map.of("gameId", gameId, "scenarioId", String.valueOf(saved.getScenarioId()), "status", status, "version",
                         saved.getVersion(), "usersAssigned", assigned));
+        String type = OrbatSupport.STATUS_FINALIZED.equals(status)
+                ? RealtimeEventTypes.PLAYING_ORBAT_FINALIZED
+                : wasFinalized ? RealtimeEventTypes.PLAYING_ORBAT_REOPENED : RealtimeEventTypes.PLAYING_ORBAT_UPDATED;
+        String message = "Playing ORBAT " + saved.getName() + " was "
+                + (OrbatSupport.STATUS_FINALIZED.equals(status) ? "finalized"
+                        : wasFinalized ? "reopened" : "updated")
+                + ".";
+        Audience orbatAudience = Audience.playingOrbat(saved.getId(), gameId, saved.getSideId());
+        realtime.emit(type, "PlayingOrbat", saved.getId(), gameId, saved.getSideId(), saved.getVersion(), message,
+                Map.of("name", saved.getName(), "status", status), orbatAudience);
         return saved;
     }
 
@@ -190,6 +208,14 @@ public class PlayingOrbatService {
                 alliance ? "Playing ORBAT " + orbat.getName() + " deleted and the alliance was dissolved"
                         : "Playing ORBAT " + orbat.getName() + " deleted",
                 Map.of());
+        realtime.emit(RealtimeEventTypes.PLAYING_ORBAT_DELETED, "PlayingOrbat", id, gameId, orbat.getSideId(), null,
+                "Playing ORBAT " + orbat.getName() + " was deleted.", Map.of("name", orbat.getName()),
+                Audience.playingOrbat(id, gameId, orbat.getSideId()));
+        if (alliance) {
+            realtime.emit(RealtimeEventTypes.ALLIANCE_CHANGED, "Alliance", orbat.getSideId(), gameId, orbat.getSideId(),
+                    null, "Alliance " + orbat.getName() + " was dissolved.", Map.of("name", orbat.getName()),
+                    Audience.playingOrbat(id, gameId, orbat.getSideId()));
+        }
     }
 
     // ---- alliances
@@ -258,6 +284,13 @@ public class PlayingOrbatService {
         audit.record("CREATE", "Alliance", alliance.getId(), "Alliance " + alliance.getName() + " created",
                 Map.of("gameId", gameId, "scenarioId", String.valueOf(game.getScenarioId()), "memberSideIds", new ArrayList<>(members), "playingOrbatId",
                         savedOrbat.getId()));
+        realtime.emit(RealtimeEventTypes.ALLIANCE_CHANGED, "Alliance", alliance.getId(), gameId, alliance.getId(),
+                savedOrbat.getVersion(), "Alliance " + alliance.getName() + " was created.",
+                Map.of("name", alliance.getName(), "playingOrbatId", savedOrbat.getId()),
+                Audience.playingOrbat(savedOrbat.getId(), gameId, alliance.getId()));
+        realtime.emit(RealtimeEventTypes.PLAYING_ORBAT_CREATED, "PlayingOrbat", savedOrbat.getId(), gameId,
+                alliance.getId(), savedOrbat.getVersion(), "Playing ORBAT " + savedOrbat.getName() + " was created.",
+                Map.of("name", savedOrbat.getName()), Audience.playingOrbat(savedOrbat.getId(), gameId, alliance.getId()));
         return new Alliance(alliance, new ArrayList<>(members), savedOrbat);
     }
 

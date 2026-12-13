@@ -28,6 +28,9 @@ Backend (gis-warplan-backend)
       webapps/gis-warplan.war  ->  http://HOST:PORT/gis-warplan/
   The API is then:
       http://HOST:PORT/gis-warplan/api/v1
+  Live updates (STOMP over SockJS):
+      http://HOST:PORT/gis-warplan/ws
+  If config.js apiBase is /gis-warplan/api/v1, the UI derives ws as /gis-warplan/ws.
   Health:
       http://HOST:PORT/gis-warplan/actuator/health
 

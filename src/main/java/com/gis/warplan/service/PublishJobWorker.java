@@ -39,11 +39,12 @@ public class PublishJobWorker {
     private final GeoServerConnectionService connections;
     private final GeoServerRestClient client;
     private final WarplanProperties properties;
+    private final PublishJobService publishJobs;
     private final AtomicInteger inflight = new AtomicInteger();
 
     public PublishJobWorker(PublishJobRepository jobs, PublishJobItemRepository items, MapCatalogService catalog,
             MapLayerGroupService groups, GeoServerConnectionService connections, GeoServerRestClient client,
-            WarplanProperties properties) {
+            WarplanProperties properties, PublishJobService publishJobs) {
         this.jobs = jobs;
         this.items = items;
         this.catalog = catalog;
@@ -51,6 +52,7 @@ public class PublishJobWorker {
         this.connections = connections;
         this.client = client;
         this.properties = properties;
+        this.publishJobs = publishJobs;
     }
 
     @Scheduled(fixedDelay = 2000)
@@ -206,6 +208,9 @@ public class PublishJobWorker {
             handleFailure(item, ex, ex.isRetryable());
         } catch (Exception ex) {
             handleFailure(item, ex, false);
+        } finally {
+            jobs.findById(jobId).ifPresent(updated -> publishJobs.notifyJob(updated,
+                    "Publish job " + updated.getId() + " is " + updated.getStatus() + "."));
         }
     }
 
@@ -382,5 +387,6 @@ public class PublishJobWorker {
         }
         jobs.save(job);
         cleanupJobStaging(jobId);
+        publishJobs.notifyJob(job, "Publish job " + job.getId() + " " + job.getStatus() + ".");
     }
 }

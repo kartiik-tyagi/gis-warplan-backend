@@ -25,6 +25,9 @@ import com.gis.warplan.repository.MapLayerGroupMemberRepository;
 import com.gis.warplan.repository.MapLayerGroupRepository;
 import com.gis.warplan.repository.MapLayerRepository;
 import com.gis.warplan.repository.MapViewDefaultsRepository;
+import com.gis.warplan.realtime.Audience;
+import com.gis.warplan.realtime.DomainEventPublisher;
+import com.gis.warplan.realtime.RealtimeEventTypes;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -46,10 +49,11 @@ public class MapCatalogService {
     private final MapLayerGroupRepository layerGroups;
     private final MapLayerGroupMemberRepository groupMembers;
     private final ObjectMapper json;
+    private final DomainEventPublisher realtime;
 
     public MapCatalogService(GisServerRepository servers, MapLayerRepository layers, MapViewDefaultsRepository views,
             AuditService audit, SecretCryptoService crypto, MapLayerGroupRepository layerGroups,
-            MapLayerGroupMemberRepository groupMembers, ObjectMapper json) {
+            MapLayerGroupMemberRepository groupMembers, ObjectMapper json, DomainEventPublisher realtime) {
         this.servers = servers;
         this.layers = layers;
         this.views = views;
@@ -58,6 +62,12 @@ public class MapCatalogService {
         this.layerGroups = layerGroups;
         this.groupMembers = groupMembers;
         this.json = json;
+        this.realtime = realtime;
+    }
+
+    private void notifyMap(String entityKind, Long id, String message) {
+        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, entityKind, id, null, null, null, message, Map.of(),
+                Audience.map());
     }
 
     @Transactional(readOnly = true)
@@ -190,6 +200,7 @@ public class MapCatalogService {
                 restUsername, restPassword);
         GisServer saved = servers.save(server);
         audit.record("CREATE", "GisServer", saved.getId(), "GIS server " + saved.getCode() + " created", Map.of());
+        notifyMap("GisServer", saved.getId(), "A map server was created.");
         return saved;
     }
 
@@ -205,6 +216,7 @@ public class MapCatalogService {
                 restUsername, restPassword);
         GisServer saved = servers.save(server);
         audit.record("UPDATE", "GisServer", saved.getId(), "GIS server " + saved.getCode() + " updated", Map.of());
+        notifyMap("GisServer", saved.getId(), "A map server was updated.");
         return saved;
     }
 
@@ -219,6 +231,7 @@ public class MapCatalogService {
         }
         servers.delete(server);
         audit.record("DELETE", "GisServer", id, "GIS server " + server.getCode() + " deleted", Map.of());
+        notifyMap("GisServer", id, "A map server was deleted.");
     }
 
     @Transactional(readOnly = true)
@@ -261,6 +274,7 @@ public class MapCatalogService {
                 cqlFilter, attribution, active, sideIds, viewParams);
         MapLayer saved = layers.save(layer);
         audit.record("CREATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " created", Map.of());
+        notifyMap("MapLayer", saved.getId(), "A map layer was created.");
         return saved;
     }
 
@@ -295,6 +309,7 @@ public class MapCatalogService {
                 cqlFilter, attribution, active, sideIds, viewParams);
         MapLayer saved = layers.save(layer);
         audit.record("UPDATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " updated", Map.of());
+        notifyMap("MapLayer", saved.getId(), "A map layer was updated.");
         return saved;
     }
 
@@ -304,6 +319,7 @@ public class MapCatalogService {
         groupMembers.deleteByMapLayerId(id);
         layers.delete(layer);
         audit.record("DELETE", "MapLayer", id, "Map layer " + layer.getCode() + " deleted", Map.of());
+        notifyMap("MapLayer", id, "A map layer was deleted.");
     }
 
     /**
@@ -350,6 +366,7 @@ public class MapCatalogService {
             updated++;
         }
         audit.record("UPDATE", "MapLayer", null, "Bulk updated " + updated + " map layer(s)", Map.of("count", updated));
+        notifyMap("MapLayer", null, "Map layers were updated.");
         return updated;
     }
 
@@ -368,6 +385,7 @@ public class MapCatalogService {
             deleted++;
         }
         audit.record("DELETE", "MapLayer", null, "Bulk deleted " + deleted + " map layer(s)", Map.of("count", deleted));
+        notifyMap("MapLayer", null, "Map layers were deleted.");
         return deleted;
     }
 
@@ -390,6 +408,7 @@ public class MapCatalogService {
             layers.saveAll(renumberTopFirst(ordered, MapLayer::getSortOrder, MapLayer::setSortOrder));
         }
         audit.record("UPDATE", "MapLayer", null, "Map draw order changed", Map.of());
+        notifyMap("MapLayer", null, "Map draw order changed.");
     }
 
     /**
@@ -531,6 +550,7 @@ public class MapCatalogService {
         }
         MapViewDefaults saved = views.save(view);
         audit.record("UPDATE", "MapViewDefaults", saved.getId(), "Map view defaults updated", Map.of());
+        notifyMap("MapViewDefaults", saved.getId(), "Map view defaults were updated.");
         return saved;
     }
 
