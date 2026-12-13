@@ -42,11 +42,14 @@ public class SideService {
     private final AuditService audit;
     private final StandardOrbatService standardOrbatService;
     private final EnumCatalogService enums;
+    private final RmExecutiveDirectiveService directives;
+    private final NationalMilitaryAimService aims;
 
     public SideService(SideRepository sides, StandardOrbatRepository standardOrbats,
             PlayingOrbatRepository playingOrbats, AllianceMemberRepository allianceMembers, AppUserRepository users,
             ThemeAllotmentService allotment, IconService icons, AccessService access, AuditService audit,
-            StandardOrbatService standardOrbatService, EnumCatalogService enums) {
+            StandardOrbatService standardOrbatService, EnumCatalogService enums,
+            RmExecutiveDirectiveService directives, NationalMilitaryAimService aims) {
         this.sides = sides;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
@@ -58,16 +61,28 @@ public class SideService {
         this.audit = audit;
         this.standardOrbatService = standardOrbatService;
         this.enums = enums;
+        this.directives = directives;
+        this.aims = aims;
     }
 
     @Transactional(readOnly = true)
     public List<Side> list() {
-        return sides.findAll(Sort.by(Sort.Order.asc("name").ignoreCase()));
+        List<Side> all = sides.findAll(Sort.by(Sort.Order.asc("name").ignoreCase()));
+        if (!access.isSideScoped()) {
+            return all;
+        }
+        Long own = access.administeredSideId();
+        if (own == null) {
+            return List.of();
+        }
+        return all.stream().filter(side -> own.equals(side.getId())).toList();
     }
 
     @Transactional(readOnly = true)
     public Side get(Long id) {
-        return sides.findById(id).orElseThrow(() -> new NotFoundException("Side not found."));
+        Side side = sides.findById(id).orElseThrow(() -> new NotFoundException("Side not found."));
+        access.requireSideScope(id);
+        return side;
     }
 
     /**
@@ -78,7 +93,7 @@ public class SideService {
     @Transactional
     public Side create(String name, String description, String colour, String icon, Long themeId, Country country) {
         if (access.isSideScoped()) {
-            throw new ForbiddenException("A side administrator cannot create sides.");
+            throw new ForbiddenException("Side Apex cannot create sides.");
         }
         Side side = build(new Side(), KIND_SIDE, name, description, colour, icon, themeId, country);
         Side saved = sides.saveAndFlush(side);
@@ -111,10 +126,13 @@ public class SideService {
     public void delete(Long id) {
         Side side = get(id);
         if (access.isSideScoped()) {
-            throw new ForbiddenException("A side administrator cannot delete sides.");
+            throw new ForbiddenException("Side Apex cannot delete sides.");
         }
         if (enums.sideInUse(id)) {
             throw new ConflictException("The side is in use by enum choices.");
+        }
+        if (directives.existsForSide(id) || aims.existsForSide(id)) {
+            throw new ConflictException("The side is named on RM Executive Directives or National and Military Aims.");
         }
         if (!playingOrbats.findBySideId(id).isEmpty() || !allianceMembers.findByMemberSideId(id).isEmpty()
                 || !users.findByAdministeredSideId(id).isEmpty()) {

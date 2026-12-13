@@ -168,7 +168,7 @@ class EnumCatalogTest {
     @Test
     void plannerCanReadChoicesButNotManage() {
         String admin = token("APEX", "123");
-        String token = plannerToken(admin);
+        String token = coscUserToken(admin);
         assertThat(call(token, HttpMethod.GET, "/api/v1/enums", null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(call(token, HttpMethod.GET, "/api/v1/enums/day-night/choices", null).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
@@ -195,7 +195,7 @@ class EnumCatalogTest {
     void lrvTypeChoicesAreFilteredByAllowedRoles() {
         String admin = token("APEX", "123");
         Side side = country("Lrv-" + unique());
-        long plannerId = plannerId(admin);
+        long plannerId = coscRoleId(admin);
 
         String allowedLabel = "Allowed-" + unique();
         String hiddenLabel = "Hidden-" + unique();
@@ -206,7 +206,7 @@ class EnumCatalogTest {
         assertThat(((List<Number>) ((Map) allowed.getBody()).get("allowedRoleIds")).stream().map(Number::longValue).toList())
                 .containsExactly(plannerId);
         long hiddenRole = ((List<Map>) callList(admin, "/api/v1/roles").getBody()).stream()
-                .filter(row -> !"Planner".equals(row.get("name")))
+                .filter(row -> !"COSC".equals(row.get("name")))
                 .map(row -> ((Number) row.get("id")).longValue())
                 .findFirst().orElseThrow();
         assertThat(call(admin, HttpMethod.POST, "/api/v1/enums/lrv-type",
@@ -221,7 +221,7 @@ class EnumCatalogTest {
                         "allowedRoleIds", List.of(987654321L)));
         assertThat(unknownRole.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
 
-        String planner = plannerToken(admin);
+        String planner = coscUserToken(admin);
         List<Map> plannerChoices = (List<Map>) callList(planner, "/api/v1/enums/lrv-type/choices?sideId=" + side.getId()).getBody();
         assertThat(plannerChoices).extracting(row -> row.get("label")).containsExactly(allowedLabel);
 
@@ -306,19 +306,20 @@ class EnumCatalogTest {
                 Map.of("label", label, "active", true, "sideId", one.getId())).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
 
-    private long plannerId(String admin) {
+    private long coscRoleId(String admin) {
         ResponseEntity<List> roles = callList(admin, "/api/v1/roles");
-        Map planner = ((List<Map>) roles.getBody()).stream().filter(row -> "Planner".equals(row.get("name"))).findFirst().orElseThrow();
-        return ((Number) planner.get("id")).longValue();
+        Map cosc = ((List<Map>) roles.getBody()).stream().filter(row -> "COSC".equals(row.get("code"))).findFirst()
+                .orElseThrow();
+        return ((Number) cosc.get("id")).longValue();
     }
 
-    private String plannerToken(String admin) {
-        long plannerId = plannerId(admin);
+    private String coscUserToken(String admin) {
+        long coscId = coscRoleId(admin);
         ResponseEntity<List> themes = callList(admin, "/api/v1/themes");
         Map free = ((List<Map>) themes.getBody()).stream().filter(row -> "FREE".equals(row.get("holderKind"))).findFirst().orElseThrow();
-        String name = "planner-" + unique();
+        String name = "cosc-" + unique();
         ResponseEntity<Object> created = call(admin, HttpMethod.POST, "/api/v1/users",
-                Map.of("name", name, "password", "secret", "roleIds", List.of(plannerId),
+                Map.of("name", name, "password", "secret", "roleIds", List.of(coscId),
                         "themeId", ((Number) free.get("id")).longValue()));
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return token(name, "secret");

@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.gis.warplan.domain.AllianceMember;
 import com.gis.warplan.domain.AppUser;
+import com.gis.warplan.domain.ExerciseDocumentOwnerType;
 import com.gis.warplan.domain.FunctionalityCodes;
 import com.gis.warplan.domain.Game;
 import com.gis.warplan.domain.MoonPhase;
@@ -50,12 +51,17 @@ public class ScenarioService {
     private final AuditService audit;
     private final ScenarioAttachmentService attachments;
     private final ActivationService activation;
+    private final RmExecutiveDirectiveService directives;
+    private final NationalMilitaryAimService aims;
+    private final ExerciseDocumentFileService documentFiles;
+    private final CoscInstructionService coscInstructions;
 
     public ScenarioService(ScenarioRepository scenarios, GameRepository games, MoonPhaseRepository moonPhases,
             PlayingOrbatRepository playingOrbats,
             AppUserRepository users, SideRepository sides, AllianceMemberRepository allianceMembers,
             AccessService access, AuditService audit, ScenarioAttachmentService attachments,
-            ActivationService activation) {
+            ActivationService activation, RmExecutiveDirectiveService directives, NationalMilitaryAimService aims,
+            ExerciseDocumentFileService documentFiles, CoscInstructionService coscInstructions) {
         this.scenarios = scenarios;
         this.games = games;
         this.moonPhases = moonPhases;
@@ -67,19 +73,46 @@ public class ScenarioService {
         this.audit = audit;
         this.attachments = attachments;
         this.activation = activation;
+        this.directives = directives;
+        this.aims = aims;
+        this.documentFiles = documentFiles;
+        this.coscInstructions = coscInstructions;
+    }
+
+    public ExerciseDocumentFileService.LegacyAttachment scenarioLegacy(Scenario scenario) {
+        return new ExerciseDocumentFileService.LegacyAttachment(scenario.getAttachmentAssetId(),
+                scenario.getAttachedFile(), () -> {
+                    scenario.setAttachmentAssetId(null);
+                    scenario.setAttachedFile(null);
+                    scenarios.save(scenario);
+                });
     }
 
     // ---- scenarios
 
     @Transactional(readOnly = true)
     public List<Scenario> listScenarios() {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_SCENARIO,
+                FunctionalityCodes.VIEW_SCENARIO,
+                FunctionalityCodes.MANAGE_GAME,
+                FunctionalityCodes.MANAGE_RM_DIRECTIVES,
+                FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.VIEW_RM_DIRECTIVES,
+                FunctionalityCodes.VIEW_NATIONAL_AIM);
         return scenarios.findAll(Sort.by(Sort.Order.asc("name").ignoreCase()));
     }
 
     @Transactional(readOnly = true)
     public Scenario getScenario(Long id) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_SCENARIO,
+                FunctionalityCodes.VIEW_SCENARIO,
+                FunctionalityCodes.MANAGE_GAME,
+                FunctionalityCodes.MANAGE_RM_DIRECTIVES,
+                FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.VIEW_RM_DIRECTIVES,
+                FunctionalityCodes.VIEW_NATIONAL_AIM);
         return findScenario(id);
     }
 
@@ -120,6 +153,8 @@ public class ScenarioService {
         for (Game game : games.findByScenarioId(id)) {
             purgeGame(game);
         }
+        directives.purgeScenario(id);
+        documentFiles.purge(ExerciseDocumentOwnerType.SCENARIO, id);
         attachments.purge(id);
         scenarios.delete(scenario);
         activation.reconcile();
@@ -183,14 +218,22 @@ public class ScenarioService {
 
     @Transactional(readOnly = true)
     public List<Game> listGames(Long scenarioId) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_GAME);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_GAME,
+                FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_PLAYING_ORBAT,
+                FunctionalityCodes.MANAGE_ALLIANCE);
         findScenario(scenarioId);
         return games.findByScenarioIdOrderByNameAsc(scenarioId);
     }
 
     @Transactional(readOnly = true)
     public Game getGame(Long id) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_GAME);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_GAME,
+                FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_PLAYING_ORBAT,
+                FunctionalityCodes.MANAGE_ALLIANCE);
         return findGame(id);
     }
 
@@ -273,6 +316,8 @@ public class ScenarioService {
      * alliance sides with their members.
      */
     private void purgeGame(Game game) {
+        coscInstructions.purgeGame(game.getId());
+        aims.purgeGame(game.getId());
         for (PlayingOrbat orbat : playingOrbats.findByGameId(game.getId())) {
             for (AppUser assigned : users.findByPlayingOrbatId(orbat.getId())) {
                 assigned.setPlayingOrbatId(null);

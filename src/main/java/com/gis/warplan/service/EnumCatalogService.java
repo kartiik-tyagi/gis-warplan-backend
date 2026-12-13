@@ -26,6 +26,7 @@ import com.gis.warplan.repository.RoleRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
+import com.gis.warplan.web.ForbiddenException;
 import com.gis.warplan.web.NotFoundException;
 
 import jakarta.persistence.EntityManager;
@@ -47,15 +48,21 @@ public class EnumCatalogService {
     private final EntityManager em;
     private final SideRepository sides;
     private final RoleRepository roles;
+    private final AccessService access;
 
-    public EnumCatalogService(EntityManager em, SideRepository sides, RoleRepository roles) {
+    public EnumCatalogService(EntityManager em, SideRepository sides, RoleRepository roles, AccessService access) {
         this.em = em;
         this.sides = sides;
         this.roles = roles;
+        this.access = access;
     }
 
     public List<ListDef> lists() {
-        return EnumCatalog.lists();
+        List<ListDef> all = EnumCatalog.lists();
+        if (!access.isSideScoped()) {
+            return all;
+        }
+        return all.stream().filter(ListDef::sideSpecific).toList();
     }
 
     public ListDef requireList(String key) {
@@ -64,7 +71,13 @@ public class EnumCatalogService {
 
     @Transactional(readOnly = true)
     public List<EnumMutable> list(ListDef list) {
-        return rows(list.type());
+        requireSideScopedListAccess(list);
+        List<EnumMutable> all = rows(list.type());
+        if (!access.isSideScoped() || !list.sideSpecific()) {
+            return all;
+        }
+        Long own = access.administeredSideId();
+        return all.stream().filter(row -> own != null && own.equals(row.getSideId())).toList();
     }
 
     /**
@@ -94,15 +107,20 @@ public class EnumCatalogService {
 
     @Transactional(readOnly = true)
     public EnumMutable get(ListDef list, Long id) {
+        requireSideScopedListAccess(list);
         EnumMutable row = find(list, id);
         if (row == null) {
             throw new NotFoundException("The choice was not found.");
+        }
+        if (list.sideSpecific()) {
+            access.requireSideScope(row.getSideId());
         }
         return row;
     }
 
     @Transactional
     public EnumMutable create(ListDef list, String label, Boolean active, Long sideId, Attrs attrs) {
+        requireSideScopedListAccess(list);
         String storedLabel = requireLabel(label);
         boolean storedActive = requireActive(active);
         Long storedSide = sideForWrite(list, sideId);
@@ -122,12 +140,16 @@ public class EnumCatalogService {
     /** A side-specific choice may move to another side; its id stays the same. */
     @Transactional
     public EnumMutable update(ListDef list, Long id, String label, Boolean active, Long sideId, Attrs attrs) {
+        requireSideScopedListAccess(list);
         String storedLabel = requireLabel(label);
         boolean storedActive = requireActive(active);
         Long storedSide = sideForWrite(list, sideId);
         EnumMutable existing = find(list, id);
         if (existing == null) {
             throw new NotFoundException("The choice was not found.");
+        }
+        if (list.sideSpecific()) {
+            access.requireSideScope(existing.getSideId());
         }
         applyAttrs(existing, attrs == null ? Attrs.NONE : attrs);
         ensureLabelFree(list, storedLabel, existing.getId(), list.sideSpecific() ? storedSide : null);
@@ -297,7 +319,15 @@ public class EnumCatalogService {
         if (!SideService.KIND_SIDE.equals(side.getKind())) {
             throw invalid(Map.of("sideId", "Choose a side."));
         }
+        access.requireSideScope(side.getId());
         return side.getId();
+    }
+
+    /** Side Apex may only manage side-specific enum lists for the side they administer. */
+    private void requireSideScopedListAccess(ListDef list) {
+        if (access.isSideScoped() && !list.sideSpecific()) {
+            throw new ForbiddenException("Side Apex can only manage side-specific lists.");
+        }
     }
 
     /** {@code selfId} is the row being edited, or null on create. Side lists compare labels within one side. */

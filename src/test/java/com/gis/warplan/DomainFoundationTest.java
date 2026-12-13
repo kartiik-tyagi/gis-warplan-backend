@@ -57,7 +57,7 @@ class DomainFoundationTest {
         seedRunner.run(null);
         seedRunner.run(null);
         assertThat(functionalities.count()).isEqualTo(FunctionalityCodes.ALL.size());
-        assertThat(roles.count()).isEqualTo(4);
+        assertThat(roles.count()).isEqualTo(3);
         assertThat(themes.count()).isEqualTo(17);
         assertThat(themes.findByName("Blue")).isPresent();
         assertThat(themes.findFirstByDefaultThemeTrueOrderByIdAsc()).isPresent();
@@ -128,13 +128,13 @@ class DomainFoundationTest {
     @Test
     void uploadNeedsFunctionalityAndRejectsBadInput() {
         String admin = (String) login("APEX", "123").getBody().get("token");
-        RoleEntity commander = roles.findByCode(RoleCodes.COMMANDER).orElseThrow();
+        RoleEntity cosc = roles.findByCode(RoleCodes.COSC).orElseThrow();
         if (users.findByName("viewer").isEmpty()) {
             AppUser viewer = new AppUser();
             viewer.setName("viewer");
             viewer.setPasswordHash(passwordEncoder.encode("pw"));
             viewer.setActive(true);
-            viewer.setRoleIds(List.of(commander.getId()));
+            viewer.setRoleIds(List.of(cosc.getId()));
             users.save(viewer);
         }
         String viewerToken = (String) login("viewer", "pw").getBody().get("token");
@@ -154,13 +154,13 @@ class DomainFoundationTest {
     @Test
     void drawnSvgIsStoredRevisedAndThemed() {
         String admin = (String) login("APEX", "123").getBody().get("token");
-        RoleEntity commander = roles.findByCode(RoleCodes.COMMANDER).orElseThrow();
+        RoleEntity cosc = roles.findByCode(RoleCodes.COSC).orElseThrow();
         if (users.findByName("viewer").isEmpty()) {
             AppUser viewer = new AppUser();
             viewer.setName("viewer");
             viewer.setPasswordHash(passwordEncoder.encode("pw"));
             viewer.setActive(true);
-            viewer.setRoleIds(List.of(commander.getId()));
+            viewer.setRoleIds(List.of(cosc.getId()));
             users.save(viewer);
         }
         String viewerToken = (String) login("viewer", "pw").getBody().get("token");

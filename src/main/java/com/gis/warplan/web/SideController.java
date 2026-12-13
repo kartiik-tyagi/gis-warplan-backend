@@ -28,8 +28,8 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /**
- * Any signed-in user can read sides (names and colours are needed to draw ORBATs); changes need MANAGE_SIDES.
- * A side administrator may only update the side they administer.
+ * Signed-in users can read sides; changes need MANAGE_SIDES.
+ * Side Apex only lists, reads, and updates the side they administer.
  */
 @RestController
 @RequestMapping("/api/v1/sides")

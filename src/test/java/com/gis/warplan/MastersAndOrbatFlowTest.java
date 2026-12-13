@@ -133,7 +133,7 @@ class MastersAndOrbatFlowTest {
                 .isEqualTo(HttpStatus.BAD_REQUEST);
 
         Long orbatId = id(orbat);
-        Long commanderRole = roles.findByCode(RoleCodes.COMMANDER).orElseThrow().getId();
+        Long commanderRole = roles.findByCode(RoleCodes.COSC).orElseThrow().getId();
 
         // mark the child node as a user
         ResponseEntity<Object> marked = call(admin, HttpMethod.POST, "/api/v1/users/mark-from-node",
@@ -439,7 +439,7 @@ class MastersAndOrbatFlowTest {
 
     @Test
     void functionalitiesAreEnforced() {
-        String viewer = viewerToken("viewer1", RoleCodes.COMMANDER);
+        String viewer = viewerToken("viewer1", RoleCodes.COSC);
         assertThat(call(viewer, HttpMethod.GET, "/api/v1/functionalities", null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(call(viewer, HttpMethod.GET, "/api/v1/roles", null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(call(viewer, HttpMethod.POST, "/api/v1/themes", Map.of("name", "Nope")).getStatusCode())
@@ -465,20 +465,32 @@ class MastersAndOrbatFlowTest {
     }
 
     @Test
-    void sideAdministratorIsScopedAndCannotEscalate() {
+    void sideApexIsScopedAndCannotEscalate() {
         String admin = token("APEX", "123");
         String suffix = UUID.randomUUID().toString().substring(0, 6);
         ensureRootNodeTypes(admin);
         Long own = id(created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Own " + suffix))));
         Long foreign = id(created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Foreign " + suffix))));
 
+        var sideApexRole = roles.findByCode(RoleCodes.SIDE_ADMINISTRATOR).orElseThrow();
+        assertThat(sideApexRole.getName()).isEqualTo("Side Apex");
+
         AppUser sideAdmin = new AppUser();
         sideAdmin.setName("tadmin" + suffix);
         sideAdmin.setPasswordHash(passwordEncoder.encode("pw1234"));
-        sideAdmin.setRoleIds(List.of(roles.findByCode(RoleCodes.SIDE_ADMINISTRATOR).orElseThrow().getId()));
+        sideAdmin.setRoleIds(List.of(sideApexRole.getId()));
         sideAdmin.setAdministeredSideId(own);
         users.save(sideAdmin);
+        ResponseEntity<Map> sideApexLogin = login("tadmin" + suffix, "pw1234");
+        assertThat(sideApexLogin.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Map) sideApexLogin.getBody().get("me")).get("canWork")).isEqualTo(true);
         String token = token("tadmin" + suffix, "pw1234");
+
+        List<Map> listed = (List<Map>) call(token, HttpMethod.GET, "/api/v1/sides", null).getBody();
+        assertThat(listed).extracting(row -> ((Number) row.get("id")).longValue()).containsExactly(own);
+        assertThat(call(token, HttpMethod.GET, "/api/v1/sides/" + own, null).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(call(token, HttpMethod.GET, "/api/v1/sides/" + foreign, null).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
 
         assertThat(call(token, HttpMethod.PUT, "/api/v1/sides/" + own, Map.of("name", "Own renamed " + suffix))
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -497,8 +509,45 @@ class MastersAndOrbatFlowTest {
         Long adminRole = roles.findByCode(RoleCodes.ADMINISTRATOR).orElseThrow().getId();
         assertThat(call(token, HttpMethod.PATCH, "/api/v1/users/" + sideAdmin.getId(),
                 Map.of("roleIds", List.of(adminRole))).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(call(token, HttpMethod.PATCH, "/api/v1/users/" + sideAdmin.getId(),
+                Map.of("roleIds", List.of(sideApexRole.getId()))).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(call(token, HttpMethod.PATCH, "/api/v1/users/" + users.findByName("APEX").orElseThrow().getId(),
                 Map.of("active", false)).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        Map scenario = created(call(admin, HttpMethod.POST, "/api/v1/scenarios", Map.of("name", "Scn " + suffix)));
+        Long scenarioId = id(scenario);
+        Map game = created(call(admin, HttpMethod.POST, "/api/v1/scenarios/" + scenarioId + "/games",
+                Map.of("name", "Game " + suffix)));
+        Long gameId = id(game);
+
+        assertThat(call(token, HttpMethod.POST, "/api/v1/scenarios/" + scenarioId + "/directives",
+                Map.of("sideId", own, "dateTime", "2026-01-15T10:00:00", "directive", "<p>Own</p>"))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(call(token, HttpMethod.POST, "/api/v1/scenarios/" + scenarioId + "/directives",
+                Map.of("sideId", foreign, "dateTime", "2026-01-15T11:00:00", "directive", "<p>Foreign</p>"))
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        List<Map> directives = (List<Map>) call(token, HttpMethod.GET,
+                "/api/v1/scenarios/" + scenarioId + "/directives", null).getBody();
+        assertThat(directives).hasSize(1);
+        assertThat(((Number) directives.get(0).get("sideId")).longValue()).isEqualTo(own);
+
+        assertThat(call(token, HttpMethod.POST, "/api/v1/games/" + gameId + "/aims",
+                Map.of("sideId", own, "nationalAim", "<p>N</p>", "militaryAim", "<p>M</p>"))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(call(token, HttpMethod.POST, "/api/v1/games/" + gameId + "/aims",
+                Map.of("sideId", foreign, "nationalAim", "<p>N</p>", "militaryAim", "<p>M</p>"))
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        assertThat(call(token, HttpMethod.POST, "/api/v1/enums/lrv-base",
+                Map.of("label", "Base " + suffix, "active", true, "sideId", own, "latitude", 12.5, "longitude", 77.1))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(call(token, HttpMethod.POST, "/api/v1/enums/lrv-base",
+                Map.of("label", "Foreign Base " + suffix, "active", true, "sideId", foreign, "latitude", 1.0,
+                        "longitude", 1.0))
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(call(token, HttpMethod.POST, "/api/v1/enums/day-night",
+                Map.of("label", "Twilight " + suffix, "active", true)).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     @Test

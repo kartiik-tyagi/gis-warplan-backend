@@ -24,9 +24,9 @@ import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.UserSessionRepository;
 
 /**
- * Decides whether a marked user may sign in and work. An administrator who was not marked from a standard
- * node always may. A marked user needs a finalized playing node of the active game, and that node must not
- * be held out of the game.
+ * Decides whether a marked user may sign in and work. An administrator or Side Apex who was not marked from
+ * a standard node always may. A marked user needs a finalized playing node of the active game, and that
+ * node must not be held out of the game.
  */
 @Service
 public class ActivationService {
@@ -60,7 +60,7 @@ public class ActivationService {
     @Transactional(readOnly = true)
     public Activation evaluate(AppUser user) {
         if (user.getStandardNodeId() == null || user.getStandardNodeId().isBlank()) {
-            if (access.isAdministrator(user)) {
+            if (access.isAdministrator(user) || access.isSideApex(user)) {
                 return new Activation(true, null);
             }
             return evaluateUnmarked(user);

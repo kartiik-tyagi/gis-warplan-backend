@@ -27,7 +27,9 @@ import com.gis.warplan.domain.Asset;
 import com.gis.warplan.domain.AssetKind;
 import com.gis.warplan.domain.AssetManagement;
 import com.gis.warplan.repository.AssetRepository;
+import com.gis.warplan.repository.NationalMilitaryAimRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
+import com.gis.warplan.repository.RmExecutiveDirectiveRepository;
 import com.gis.warplan.repository.ScenarioRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.web.BadRequestException;
@@ -58,15 +60,20 @@ public class AssetService {
     private final NodeTypeRepository nodeTypes;
     private final SideRepository sides;
     private final ScenarioRepository scenarios;
+    private final RmExecutiveDirectiveRepository directives;
+    private final NationalMilitaryAimRepository aims;
     private final AccessService access;
 
     public AssetService(AssetRepository assets, AssetManagementService settings, NodeTypeRepository nodeTypes,
-            SideRepository sides, ScenarioRepository scenarios, AccessService access) {
+            SideRepository sides, ScenarioRepository scenarios, RmExecutiveDirectiveRepository directives,
+            NationalMilitaryAimRepository aims, AccessService access) {
         this.assets = assets;
         this.settings = settings;
         this.nodeTypes = nodeTypes;
         this.sides = sides;
         this.scenarios = scenarios;
+        this.directives = directives;
+        this.aims = aims;
         this.access = access;
     }
 
@@ -267,9 +274,11 @@ public class AssetService {
                 log.warn("asset.delete_rejected id={} reason=in_use", id);
                 throw new ConflictException("This file is still used by a node type or a side.");
             }
-            if (scenarios.existsByAttachmentAssetId(id)) {
-                log.warn("asset.delete_rejected id={} reason=scenario", id);
-                throw new ConflictException("This file is still attached to a scenario.");
+            if (scenarios.existsByAttachmentAssetId(id)
+                    || directives.existsByAttachmentAssetId(id)
+                    || aims.existsByAttachmentAssetId(id)) {
+                log.warn("asset.delete_rejected id={} reason=attachment", id);
+                throw new ConflictException("This file is still attached to a scenario, directive, or aim.");
             }
         }
         deleteFile(asset);

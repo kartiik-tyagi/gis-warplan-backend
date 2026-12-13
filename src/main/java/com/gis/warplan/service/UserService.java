@@ -393,6 +393,9 @@ public class UserService {
                 if (RoleCodes.ADMINISTRATOR.equals(role.getCode())) {
                     throw new ForbiddenException("Only an administrator can assign the administrator role.");
                 }
+                if (RoleCodes.SIDE_ADMINISTRATOR.equals(role.getCode())) {
+                    throw new ForbiddenException("Only an administrator can assign the Side Apex role.");
+                }
                 List<Long> functionalityIds = role.getFunctionalityIds() == null ? List.of() : role.getFunctionalityIds();
                 for (Functionality functionality : functionalities.findAllById(functionalityIds)) {
                     if (!caller.hasFunctionality(functionality.getCode())) {

@@ -31,11 +31,16 @@ import jakarta.validation.constraints.Size;
 
 /**
  * Dropdown lists. Management needs MANAGE_ENUMS. Active choices are readable by any signed-in user.
+ * Weapon-category lists may also be written by the matching Air, Land, or Naval permission.
  * Choices are keyed by numeric id and always sorted by label.
  */
 @RestController
 @RequestMapping("/api/v1/enums")
 public class EnumController {
+
+    private static final String AIR_WEAPON_CATEGORY = "air-weapon-category";
+    private static final String LAND_WEAPON_CATEGORY = "land-weapon-category";
+    private static final String NAVAL_WEAPON_CATEGORY = "naval-weapon-category";
 
     private final EnumCatalogService enums;
     private final AccessService access;
@@ -56,26 +61,26 @@ public class EnumController {
     @GetMapping("/{list}/choices")
     public List<EnumValueResponse> choices(@PathVariable String list, @RequestParam(required = false) Long sideId) {
         UserPrincipal principal = access.requirePrincipal();
-        boolean manage = principal.hasFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        boolean manage = access.hasFunctionality(FunctionalityCodes.MANAGE_ENUMS);
         return enums.choices(enums.requireList(list), sideId, principal.roleIds(), manage).stream()
                 .map(this::toResponse).toList();
     }
 
     @GetMapping("/{list}")
     public List<EnumValueResponse> list(@PathVariable String list) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        requireEnumManage(list);
         return enums.list(enums.requireList(list)).stream().map(this::toResponse).toList();
     }
 
     @GetMapping("/{list}/{id}")
     public EnumValueResponse get(@PathVariable String list, @PathVariable Long id) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        requireEnumManage(list);
         return toResponse(enums.get(enums.requireList(list), id));
     }
 
     @PostMapping("/{list}")
     public ResponseEntity<EnumValueResponse> create(@PathVariable String list, @Valid @RequestBody EnumWriteRequest request) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        requireEnumManage(list);
         ListDef def = enums.requireList(list);
         EnumMutable created = enums.create(def, request.label(), request.active(), request.sideId(), attrsOf(request));
         return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(created));
@@ -84,9 +89,26 @@ public class EnumController {
     @PutMapping("/{list}/{id}")
     public EnumValueResponse update(@PathVariable String list, @PathVariable Long id,
             @Valid @RequestBody EnumWriteRequest request) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        requireEnumManage(list);
         ListDef def = enums.requireList(list);
         return toResponse(enums.update(def, id, request.label(), request.active(), request.sideId(), attrsOf(request)));
+    }
+
+    /** MANAGE_ENUMS, or the service permission for that weapon-category list. */
+    private void requireEnumManage(String list) {
+        if (AIR_WEAPON_CATEGORY.equals(list)) {
+            access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ENUMS, FunctionalityCodes.MANAGE_AIR);
+            return;
+        }
+        if (LAND_WEAPON_CATEGORY.equals(list)) {
+            access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ENUMS, FunctionalityCodes.MANAGE_LAND);
+            return;
+        }
+        if (NAVAL_WEAPON_CATEGORY.equals(list)) {
+            access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ENUMS, FunctionalityCodes.MANAGE_NAVAL);
+            return;
+        }
+        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
     }
 
     public record EnumListResponse(String key, String label, boolean sideSpecific, List<AttrDef> attributes) {

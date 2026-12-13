@@ -74,10 +74,24 @@ public class DomainSeedRunner implements ApplicationRunner {
             Map.entry(FunctionalityCodes.MANAGE_USERS, "Manage users"),
             Map.entry(FunctionalityCodes.MARK_AS_USER, "Mark as user"),
             Map.entry(FunctionalityCodes.MANAGE_STANDARD_ORBAT, "Manage standard ORBAT"),
+            Map.entry(FunctionalityCodes.MANAGE_AIR, "Manage air"),
+            Map.entry(FunctionalityCodes.MANAGE_LAND, "Manage land"),
+            Map.entry(FunctionalityCodes.MANAGE_NAVAL, "Manage naval"),
+            Map.entry(FunctionalityCodes.MANAGE_LRV, "Manage LRV"),
+            Map.entry(FunctionalityCodes.MANAGE_RADAR, "Manage radar"),
+            Map.entry(FunctionalityCodes.MANAGE_SAGW, "Manage SAGW"),
+            Map.entry(FunctionalityCodes.MANAGE_UAV, "Manage UAV"),
+            Map.entry(FunctionalityCodes.MANAGE_UCAV, "Manage UCAV"),
             Map.entry(FunctionalityCodes.MANAGE_PLAYING_ORBAT, "Manage playing ORBAT"),
             Map.entry(FunctionalityCodes.MANAGE_ALLIANCE, "Manage alliance"),
             Map.entry(FunctionalityCodes.MANAGE_SCENARIO, "Manage scenario"),
             Map.entry(FunctionalityCodes.MANAGE_GAME, "Manage game"),
+            Map.entry(FunctionalityCodes.MANAGE_RM_DIRECTIVES, "Manage RM executive directives"),
+            Map.entry(FunctionalityCodes.MANAGE_NATIONAL_AIM, "Manage national and military aim"),
+            Map.entry(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS, "Manage COSC instructions"),
+            Map.entry(FunctionalityCodes.VIEW_SCENARIO, "View scenario"),
+            Map.entry(FunctionalityCodes.VIEW_RM_DIRECTIVES, "View RM executive directives"),
+            Map.entry(FunctionalityCodes.VIEW_NATIONAL_AIM, "View national and military aim"),
             Map.entry(FunctionalityCodes.MANAGE_ICONS, "Manage assets"),
             Map.entry(FunctionalityCodes.VIEW_AUDIT, "View audit"),
             Map.entry(FunctionalityCodes.CHOOSE_THEME, "Choose theme"));
@@ -121,13 +135,33 @@ public class DomainSeedRunner implements ApplicationRunner {
         List<Long> allFunctionalityIds = seedFunctionalities();
         Map<String, Long> functionalityIds = functionalityIdsByCode();
         RoleEntity administrator = seedRole(RoleCodes.ADMINISTRATOR, "Administrator", allFunctionalityIds, true);
-        seedRole(RoleCodes.SIDE_ADMINISTRATOR, "Side administrator", ids(functionalityIds,
-                FunctionalityCodes.MAP_VIEW, FunctionalityCodes.MANAGE_SIDES, FunctionalityCodes.MANAGE_USERS,
-                FunctionalityCodes.MARK_AS_USER, FunctionalityCodes.MANAGE_STANDARD_ORBAT, FunctionalityCodes.CHOOSE_THEME), false);
-        seedRole(RoleCodes.COMMANDER, "Commander",
-                ids(functionalityIds, FunctionalityCodes.MAP_VIEW, FunctionalityCodes.CHOOSE_THEME), false);
-        seedRole(RoleCodes.PLANNER, "Planner",
-                ids(functionalityIds, FunctionalityCodes.MAP_VIEW, FunctionalityCodes.CHOOSE_THEME), false);
+        seedRole(RoleCodes.SIDE_ADMINISTRATOR, "Side Apex", ids(functionalityIds,
+                FunctionalityCodes.MAP_VIEW,
+                FunctionalityCodes.MANAGE_SIDES,
+                FunctionalityCodes.MANAGE_USERS,
+                FunctionalityCodes.MARK_AS_USER,
+                FunctionalityCodes.MANAGE_STANDARD_ORBAT,
+                FunctionalityCodes.MANAGE_AIR,
+                FunctionalityCodes.MANAGE_LAND,
+                FunctionalityCodes.MANAGE_NAVAL,
+                FunctionalityCodes.MANAGE_LRV,
+                FunctionalityCodes.MANAGE_RADAR,
+                FunctionalityCodes.MANAGE_SAGW,
+                FunctionalityCodes.MANAGE_UAV,
+                FunctionalityCodes.MANAGE_UCAV,
+                FunctionalityCodes.MANAGE_ENUMS,
+                FunctionalityCodes.MANAGE_PLAYING_ORBAT,
+                FunctionalityCodes.MANAGE_ALLIANCE,
+                FunctionalityCodes.MANAGE_RM_DIRECTIVES,
+                FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.CHOOSE_THEME), true);
+        seedRole(RoleCodes.COSC, "COSC", ids(functionalityIds,
+                FunctionalityCodes.MAP_VIEW,
+                FunctionalityCodes.CHOOSE_THEME,
+                FunctionalityCodes.VIEW_SCENARIO,
+                FunctionalityCodes.VIEW_RM_DIRECTIVES,
+                FunctionalityCodes.VIEW_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS), true);
         seedApex(administrator);
         seedMoonPhases();
     }
@@ -263,6 +297,10 @@ public class DomainSeedRunner implements ApplicationRunner {
         boolean changed = false;
         if (!role.isStandard()) {
             role.setStandard(true);
+            changed = true;
+        }
+        if (!name.equals(role.getName())) {
+            role.setName(name);
             changed = true;
         }
         if (refresh && !functionalityIds.equals(role.getFunctionalityIds())) {

@@ -52,9 +52,10 @@ public class AccessService {
 
     public void requireFunctionality(String code) {
         UserPrincipal principal = requirePrincipal();
-        if (!principal.hasFunctionality(code)) {
-            throw new ForbiddenException("You do not have access to this functionality.");
+        if (principal.hasRole(RoleCodes.ADMINISTRATOR) || principal.hasFunctionality(code)) {
+            return;
         }
+        throw new ForbiddenException("You do not have access to this functionality.");
     }
 
     /** Passes when the caller holds at least one of the functionalities, or is an administrator. */
@@ -72,7 +73,9 @@ public class AccessService {
     }
 
     public boolean hasFunctionality(String code) {
-        return currentPrincipal().map(principal -> principal.hasFunctionality(code)).orElse(false);
+        return currentPrincipal()
+                .map(principal -> principal.hasRole(RoleCodes.ADMINISTRATOR) || principal.hasFunctionality(code))
+                .orElse(false);
     }
 
     public void requireAdministrator() {
@@ -85,7 +88,7 @@ public class AccessService {
         return currentPrincipal().map(principal -> principal.hasRole(RoleCodes.ADMINISTRATOR)).orElse(false);
     }
 
-    /** A side administrator (without the administrator role) only manages the side they administer. */
+    /** Side Apex (without the administrator role) only manages the side they administer. */
     public boolean isSideScoped() {
         return currentPrincipal()
                 .map(principal -> !principal.hasRole(RoleCodes.ADMINISTRATOR)
@@ -117,6 +120,11 @@ public class AccessService {
     @Transactional(readOnly = true)
     public boolean isAdministrator(AppUser user) {
         return resolveRoleCodes(user).contains(RoleCodes.ADMINISTRATOR);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isSideApex(AppUser user) {
+        return resolveRoleCodes(user).contains(RoleCodes.SIDE_ADMINISTRATOR);
     }
 
     @Transactional(readOnly = true)

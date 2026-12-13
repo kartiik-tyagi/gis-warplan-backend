@@ -27,9 +27,15 @@ import com.gis.warplan.domain.MoonPhase;
 import com.gis.warplan.domain.Scenario;
 import com.gis.warplan.service.AccessService;
 import com.gis.warplan.service.AuditService;
+import com.gis.warplan.domain.ExerciseDocumentOwnerType;
+import com.gis.warplan.service.ExerciseDocumentAttachment.AttachmentContent;
+import com.gis.warplan.service.ExerciseDocumentFileService;
+import com.gis.warplan.service.ExerciseDocumentFileService.FileView;
 import com.gis.warplan.service.ScenarioAttachmentService;
-import com.gis.warplan.service.ScenarioAttachmentService.AttachmentContent;
 import com.gis.warplan.service.ScenarioService;
+
+import static com.gis.warplan.web.ExerciseDocumentFilesSupport.asDownload;
+import static com.gis.warplan.web.ExerciseDocumentFilesSupport.parseFileId;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -42,13 +48,15 @@ public class ScenarioController {
 
     private final ScenarioService scenarios;
     private final ScenarioAttachmentService attachments;
+    private final ExerciseDocumentFileService documentFiles;
     private final AccessService access;
     private final AuditService audit;
 
-    public ScenarioController(ScenarioService scenarios, ScenarioAttachmentService attachments, AccessService access,
-            AuditService audit) {
+    public ScenarioController(ScenarioService scenarios, ScenarioAttachmentService attachments,
+            ExerciseDocumentFileService documentFiles, AccessService access, AuditService audit) {
         this.scenarios = scenarios;
         this.attachments = attachments;
+        this.documentFiles = documentFiles;
         this.access = access;
         this.audit = audit;
     }
@@ -106,16 +114,47 @@ public class ScenarioController {
 
     @GetMapping("/scenarios/{id}/attachment")
     public ResponseEntity<byte[]> downloadAttachment(@PathVariable Long id) {
+        scenarios.getScenario(id);
+        var content = attachments.read(id);
+        return fileBytes(content.bytes(), content.mediaType(), content.fileName(), content.inline());
+    }
+
+    @GetMapping("/scenarios/{id}/files")
+    public List<FileEntry> listFiles(@PathVariable Long id) {
+        Scenario scenario = scenarios.getScenario(id);
+        return documentFiles.list(ExerciseDocumentOwnerType.SCENARIO, id, scenarios.scenarioLegacy(scenario))
+                .stream()
+                .map(FileEntry::of)
+                .toList();
+    }
+
+    @PostMapping(path = "/scenarios/{id}/files", consumes = "multipart/form-data")
+    public ResponseEntity<FileEntry> uploadFile(@PathVariable Long id, @RequestParam("file") MultipartFile file)
+            throws IOException {
         access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
-        AttachmentContent content = attachments.read(id);
-        String disposition = (content.inline() ? "inline" : "attachment") + "; filename=\"" + content.fileName()
-                + "\"";
-        return ResponseEntity.ok()
-                .contentType(content.mediaType())
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
-                .header("X-Content-Type-Options", "nosniff")
-                .header(HttpHeaders.CACHE_CONTROL, "private, no-cache")
-                .body(content.bytes());
+        Scenario scenario = scenarios.getScenario(id);
+        FileView stored = documentFiles.add(ExerciseDocumentOwnerType.SCENARIO, id, file,
+                scenarios.scenarioLegacy(scenario));
+        audit.record("UPLOAD", "Scenario", id, "File uploaded " + stored.displayName(),
+                Map.of("fileId", stored.id()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(FileEntry.of(stored));
+    }
+
+    @GetMapping("/scenarios/{id}/files/{fileId}")
+    public ResponseEntity<byte[]> downloadFile(@PathVariable Long id, @PathVariable String fileId) {
+        Scenario scenario = scenarios.getScenario(id);
+        AttachmentContent content = documentFiles.read(ExerciseDocumentOwnerType.SCENARIO, id, parseFileId(fileId),
+                scenarios.scenarioLegacy(scenario));
+        return asDownload(content);
+    }
+
+    @DeleteMapping("/scenarios/{id}/files/{fileId}")
+    public ResponseEntity<Void> deleteFile(@PathVariable Long id, @PathVariable String fileId) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_SCENARIO);
+        Scenario scenario = scenarios.getScenario(id);
+        documentFiles.delete(ExerciseDocumentOwnerType.SCENARIO, id, parseFileId(fileId),
+                scenarios.scenarioLegacy(scenario));
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/scenarios/{id}/attachment")
@@ -220,5 +259,22 @@ public class ScenarioController {
         static MoonPhaseOption of(MoonPhase phase) {
             return new MoonPhaseOption(phase.getCode(), phase.getLabel(), phase.getIcon());
         }
+    }
+
+    public record FileEntry(Long id, String displayName, Instant createdAt) {
+        static FileEntry of(FileView view) {
+            return new FileEntry(view.id(), view.displayName(), view.createdAt());
+        }
+    }
+
+    private static ResponseEntity<byte[]> fileBytes(byte[] bytes, org.springframework.http.MediaType mediaType,
+            String fileName, boolean inline) {
+        String disposition = (inline ? "inline" : "attachment") + "; filename=\"" + fileName + "\"";
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-cache")
+                .body(bytes);
     }
 }
