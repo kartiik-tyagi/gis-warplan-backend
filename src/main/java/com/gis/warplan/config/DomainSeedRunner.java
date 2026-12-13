@@ -94,6 +94,8 @@ public class DomainSeedRunner implements ApplicationRunner {
             Map.entry(FunctionalityCodes.VIEW_SCENARIO, "View scenario"),
             Map.entry(FunctionalityCodes.VIEW_RM_DIRECTIVES, "View RM executive directives"),
             Map.entry(FunctionalityCodes.VIEW_NATIONAL_AIM, "View national and military aim"),
+            Map.entry(FunctionalityCodes.MANAGE_VA_VP, "Manage VA/VP"),
+            Map.entry(FunctionalityCodes.VIEW_VA_VP, "View VA/VP"),
             Map.entry(FunctionalityCodes.MANAGE_ICONS, "Manage assets"),
             Map.entry(FunctionalityCodes.VIEW_AUDIT, "View audit"),
             Map.entry(FunctionalityCodes.CHOOSE_THEME, "Choose theme"));
@@ -156,6 +158,7 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.MANAGE_ALLIANCE,
                 FunctionalityCodes.MANAGE_RM_DIRECTIVES,
                 FunctionalityCodes.MANAGE_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_VA_VP,
                 FunctionalityCodes.CHOOSE_THEME), true);
         seedRole(RoleCodes.COSC, "COSC", ids(functionalityIds,
                 FunctionalityCodes.MAP_VIEW,
@@ -163,7 +166,8 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.VIEW_SCENARIO,
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
-                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS), true);
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP), true);
         seedRole(RoleCodes.THEATRE_COMMANDER, "Theatre Commander", ids(functionalityIds,
                 FunctionalityCodes.MAP_VIEW,
                 FunctionalityCodes.CHOOSE_THEME,
@@ -171,7 +175,8 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS), true);
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP), true);
         seedApex(administrator);
         seedMoonPhases();
     }

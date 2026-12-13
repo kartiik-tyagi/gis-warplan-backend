@@ -110,7 +110,9 @@ public class ScenarioService {
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_VA_VP);
         return scenarios.findAll(Sort.by(Sort.Order.asc("name").ignoreCase()));
     }
 
@@ -126,7 +128,9 @@ public class ScenarioService {
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_VA_VP);
         return findScenario(id);
     }
 
@@ -246,7 +250,9 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_ALLIANCE,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_VA_VP);
         findScenario(scenarioId);
         return games.findByScenarioIdOrderByNameAsc(scenarioId);
     }
@@ -260,7 +266,9 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_ALLIANCE,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_VA_VP);
         return findGame(id);
     }
 
