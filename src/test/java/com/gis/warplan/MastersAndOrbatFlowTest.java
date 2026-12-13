@@ -708,10 +708,66 @@ class MastersAndOrbatFlowTest {
 
         ResponseEntity<Object> bad = importCsv(admin, "nope\n");
         assertThat(bad.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-
         ResponseEntity<String> exported = exportCsv(admin);
         assertThat(exported.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(exported.getBody()).contains(code);
+
+        String extra = "GONE" + suffix;
+        created(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody(extra, "Gone", null)));
+        String replaceCsv = "code,name,description,icon_path,root,parents,fields_json\n"
+                + code + ",Kept,,circle.svg,false,,[]\n";
+        ResponseEntity<Object> replaced = importCsv(admin, replaceCsv, true);
+        assertThat(replaced.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) ((Map<?, ?>) replaced.getBody()).get("deleted")).intValue()).isGreaterThanOrEqualTo(2);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> afterReplace = (List<Map<String, Object>>) call(admin, HttpMethod.GET,
+                "/api/v1/node-types", null).getBody();
+        assertThat(afterReplace.stream().anyMatch(type -> extra.equals(type.get("code")))).isFalse();
+        assertThat(afterReplace.stream().anyMatch(type -> ("KEEP" + suffix).equals(type.get("code")))).isFalse();
+    }
+
+    @Test
+    void deletingANodeTypeRemovesMatchingOrbatNodesAndUnmarksUsers() {
+        String admin = token("APEX", "123");
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        ensureRootNodeTypes(admin);
+        Map<String, Object> type = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("DROP" + suffix, "Drop me",
+                        Map.of("root", false, "parents", List.of("SIDE"), "fields", List.of()))));
+        Map<String, Object> side = created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Strip " + suffix)));
+        Long sideId = id(side);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> orbat = (Map<String, Object>) call(admin, HttpMethod.GET,
+                "/api/v1/sides/" + sideId + "/standard-orbat", null).getBody();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> nodes = new ArrayList<>(
+                (List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        String rootId = (String) nodes.get(0).get("id");
+        String childId = UUID.randomUUID().toString();
+        nodes.add(node(childId, rootId, id(type), sideId, "To drop"));
+        assertThat(saveOrbat(admin, sideId, nodes, ((Number) orbat.get("version")).longValue()).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+
+        Long commanderRole = roles.findByCode(RoleCodes.COSC).orElseThrow().getId();
+        String userName = "mark" + suffix.toLowerCase();
+        ResponseEntity<Object> marked = call(admin, HttpMethod.POST, "/api/v1/users/mark-from-node",
+                Map.of("standardOrbatId", ((Number) orbat.get("id")).longValue(), "standardNodeId", childId, "name",
+                        userName, "password", "secret1", "roleIds", List.of(commanderRole)));
+        assertThat(marked.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        ResponseEntity<Object> deleted = call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(type), null);
+        assertThat(deleted.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> leftover = (Map<String, Object>) call(admin, HttpMethod.GET,
+                "/api/v1/sides/" + sideId + "/standard-orbat", null).getBody();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> leftoverNodes = (List<Map<String, Object>>) ((Map<?, ?>) leftover.get("orbatJson"))
+                .get("nodes");
+        assertThat(leftoverNodes.stream().noneMatch(node -> childId.equals(node.get("id")))).isTrue();
+        assertThat(leftoverNodes.stream().anyMatch(node -> rootId.equals(node.get("id")))).isTrue();
+        AppUser unmarked = users.findByName(userName).orElseThrow();
+        assertThat(unmarked.getStandardNodeId()).isNull();
+        assertThat(unmarked.getStandardOrbatId()).isNull();
     }
 
     // ---- helpers
@@ -844,6 +900,10 @@ class MastersAndOrbatFlowTest {
     }
 
     private ResponseEntity<Object> importCsv(String token, String csv) {
+        return importCsv(token, csv, false);
+    }
+
+    private ResponseEntity<Object> importCsv(String token, String csv, boolean replace) {
         LinkedMultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         body.add("file", new ByteArrayResource(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
             @Override
@@ -854,7 +914,8 @@ class MastersAndOrbatFlowTest {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
-        return rest.exchange("/api/v1/node-types/import", HttpMethod.POST, new HttpEntity<>(body, headers), Object.class);
+        String path = replace ? "/api/v1/node-types/import?replace=true" : "/api/v1/node-types/import";
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), Object.class);
     }
 
     private ResponseEntity<String> exportCsv(String token) {

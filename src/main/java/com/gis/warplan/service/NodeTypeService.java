@@ -14,9 +14,11 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.gis.warplan.domain.AppUser;
 import com.gis.warplan.domain.NodeType;
 import com.gis.warplan.domain.PlayingOrbat;
 import com.gis.warplan.domain.StandardOrbat;
+import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
@@ -38,20 +40,24 @@ public class NodeTypeService {
     private final NodeTypeRepository nodeTypes;
     private final StandardOrbatRepository standardOrbats;
     private final PlayingOrbatRepository playingOrbats;
+    private final AppUserRepository users;
     private final IconService icons;
     private final AccessService access;
     private final AuditService audit;
+    private final ActivationService activation;
     private final ObjectMapper json;
 
     public NodeTypeService(NodeTypeRepository nodeTypes, StandardOrbatRepository standardOrbats,
-            PlayingOrbatRepository playingOrbats, IconService icons, AccessService access, AuditService audit,
-            ObjectMapper json) {
+            PlayingOrbatRepository playingOrbats, AppUserRepository users, IconService icons, AccessService access,
+            AuditService audit, ActivationService activation, ObjectMapper json) {
         this.nodeTypes = nodeTypes;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
+        this.users = users;
         this.icons = icons;
         this.access = access;
         this.audit = audit;
+        this.activation = activation;
         this.json = json;
     }
 
@@ -118,39 +124,106 @@ public class NodeTypeService {
 
     @Transactional
     public void delete(Long id) {
+        delete(id, false);
+    }
+
+    private void delete(Long id, boolean dropParentLinks) {
         NodeType type = get(id);
         if (PROTECTED.contains(type.getCode())) {
             throw new ConflictException(type.getCode() + " cannot be deleted. ORBAT roots use this code.");
         }
-        if (inUse(id)) {
-            throw new ConflictException("The node type is used by an ORBAT.");
+        if (dropParentLinks) {
+            dropParentCode(type.getCode(), id);
+        } else {
+            List<String> holders = parentHolders(type.getCode(), id);
+            if (!holders.isEmpty()) {
+                throw new ConflictException(holderMessage(holders));
+            }
         }
-        List<String> holders = parentHolders(type.getCode(), id);
-        if (!holders.isEmpty()) {
-            throw new ConflictException(holderMessage(holders));
-        }
+        detachType(id);
         nodeTypes.delete(type);
         log.info("node_type.deleted id={} code={}", id, type.getCode());
         audit.record("DELETE", "NodeType", id, "Node type " + type.getCode() + " deleted", Map.of());
     }
 
-    private boolean inUse(Long id) {
+    /**
+     * Removes every ORBAT node of this type. Children keep their other fields and sit under the nearest
+     * remaining ancestor. Users seated on a removed node lose that seat (the account stays).
+     */
+    private void detachType(Long typeId) {
+        Set<String> removed = new HashSet<>();
         for (StandardOrbat orbat : standardOrbats.findAll()) {
-            if (usesType(orbat.getOrbatJson(), id)) {
-                return true;
+            Set<String> gone = stripType(orbat.getOrbatJson(), typeId);
+            if (!gone.isEmpty()) {
+                standardOrbats.save(orbat);
+                removed.addAll(gone);
             }
         }
         for (PlayingOrbat orbat : playingOrbats.findAll()) {
-            if (usesType(orbat.getOrbatJson(), id)) {
-                return true;
+            Set<String> gone = stripType(orbat.getOrbatJson(), typeId);
+            if (!gone.isEmpty()) {
+                playingOrbats.save(orbat);
+                removed.addAll(gone);
             }
         }
-        return false;
+        if (removed.isEmpty()) {
+            return;
+        }
+        for (AppUser user : users.findAll()) {
+            boolean changed = false;
+            if (user.getStandardNodeId() != null && removed.contains(user.getStandardNodeId())) {
+                user.setStandardOrbatId(null);
+                user.setStandardNodeId(null);
+                changed = true;
+            }
+            if (user.getPlayingNodeId() != null && removed.contains(user.getPlayingNodeId())) {
+                user.setPlayingOrbatId(null);
+                user.setPlayingNodeId(null);
+                changed = true;
+            }
+            if (changed) {
+                users.save(user);
+            }
+        }
+        activation.reconcile();
     }
 
-    private static boolean usesType(Map<String, Object> orbatJson, Long id) {
-        return OrbatSupport.nodesOf(orbatJson).stream()
-                .anyMatch(node -> id.equals(OrbatSupport.asLong(node.get("nodeTypeId"))));
+    @SuppressWarnings("unchecked")
+    private static Set<String> stripType(Map<String, Object> orbatJson, Long typeId) {
+        Set<String> drop = new HashSet<>();
+        if (orbatJson == null) {
+            return drop;
+        }
+        List<Map<String, Object>> nodes = OrbatSupport.nodesOf(orbatJson);
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> node : nodes) {
+            Object id = node.get("id");
+            if (id instanceof String text && !text.isBlank()) {
+                byId.put(text, node);
+            }
+            if (typeId.equals(OrbatSupport.asLong(node.get("nodeTypeId"))) && id instanceof String text) {
+                drop.add(text);
+            }
+        }
+        if (drop.isEmpty()) {
+            return drop;
+        }
+        List<Map<String, Object>> kept = new ArrayList<>();
+        for (Map<String, Object> node : nodes) {
+            Object id = node.get("id");
+            if (id instanceof String text && drop.contains(text)) {
+                continue;
+            }
+            Object parent = node.get("parentId");
+            while (parent instanceof String parentId && drop.contains(parentId)) {
+                Map<String, Object> missing = byId.get(parentId);
+                parent = missing == null ? null : missing.get("parentId");
+            }
+            node.put("parentId", parent);
+            kept.add(node);
+        }
+        orbatJson.put("nodes", kept);
+        return drop;
     }
 
     private Set<String> knownCodes(Long exceptId) {
@@ -199,6 +272,41 @@ public class NodeTypeService {
         }
     }
 
+    private void dropParentCode(String code, Long exceptId) {
+        for (NodeType other : nodeTypes.findAll()) {
+            if (other.getId().equals(exceptId)) {
+                continue;
+            }
+            Map<String, Object> properties = other.getProperties();
+            if (properties == null || !(properties.get("parents") instanceof List<?> parents)) {
+                continue;
+            }
+            List<String> next = new ArrayList<>();
+            boolean hit = false;
+            for (Object item : parents) {
+                String parent = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
+                if (parent.equals(code)) {
+                    hit = true;
+                    continue;
+                }
+                if (!parent.isEmpty() && !next.contains(parent)) {
+                    next.add(parent);
+                }
+            }
+            if (!hit) {
+                continue;
+            }
+            Map<String, Object> copy = new LinkedHashMap<>(properties);
+            if (next.isEmpty()) {
+                copy.remove("parents");
+            } else {
+                copy.put("parents", next);
+            }
+            other.setProperties(copy);
+            nodeTypes.save(other);
+        }
+    }
+
     private List<String> parentHolders(String code, Long exceptId) {
         List<String> names = new ArrayList<>();
         for (NodeType other : nodeTypes.findAll()) {
@@ -229,11 +337,17 @@ public class NodeTypeService {
     }
 
     /**
-     * Adds missing codes and updates codes that are already stored. Types absent from the file stay.
-     * The whole file is rejected when any row is invalid.
+     * Adds missing codes and updates codes that are already stored. Types absent from the file stay
+     * unless {@code replace} is true; then extras are deleted after ORBAT nodes of those types (and
+     * seats on those nodes) are removed. SIDE and ALLIANCE are never deleted.
      */
     @Transactional
     public ImportResult importCsv(byte[] bytes) {
+        return importCsv(bytes, false);
+    }
+
+    @Transactional
+    public ImportResult importCsv(byte[] bytes, boolean replace) {
         if (bytes == null || bytes.length == 0) {
             throw new BadRequestException("The CSV file is empty.", Map.of("file", "Choose a CSV file."));
         }
@@ -276,12 +390,30 @@ public class NodeTypeService {
             type.setProperties(row.properties());
             nodeTypes.save(type);
         }
-        log.info("node_type.imported created={} updated={}", created, updated);
-        audit.record("IMPORT", "NodeType", null, "Node types imported", Map.of("created", created, "updated", updated));
-        return new ImportResult(created, updated);
+        int deleted = 0;
+        if (replace) {
+            Set<String> keep = new HashSet<>();
+            for (NodeTypeCsv.Row row : rows) {
+                keep.add(row.code());
+            }
+            List<NodeType> extras = new ArrayList<>();
+            for (NodeType type : nodeTypes.findAll()) {
+                if (!keep.contains(type.getCode()) && !PROTECTED.contains(type.getCode())) {
+                    extras.add(type);
+                }
+            }
+            for (NodeType extra : extras) {
+                delete(extra.getId(), true);
+                deleted++;
+            }
+        }
+        log.info("node_type.imported created={} updated={} deleted={}", created, updated, deleted);
+        audit.record("IMPORT", "NodeType", null, "Node types imported",
+                Map.of("created", created, "updated", updated, "deleted", deleted, "replace", replace));
+        return new ImportResult(created, updated, deleted);
     }
 
-    public record ImportResult(int created, int updated) {
+    public record ImportResult(int created, int updated, int deleted) {
     }
 
     private void checkIcon(String iconPath) {

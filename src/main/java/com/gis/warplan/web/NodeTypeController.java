@@ -61,10 +61,11 @@ public class NodeTypeController {
     }
 
     @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ImportResponse importCsv(@RequestParam("file") MultipartFile file) throws IOException {
+    public ImportResponse importCsv(@RequestParam("file") MultipartFile file,
+            @RequestParam(value = "replace", defaultValue = "false") boolean replace) throws IOException {
         access.requireFunctionality(FunctionalityCodes.MANAGE_NODE_TYPES);
-        NodeTypeService.ImportResult result = nodeTypes.importCsv(file == null ? null : file.getBytes());
-        return new ImportResponse(result.created(), result.updated());
+        NodeTypeService.ImportResult result = nodeTypes.importCsv(file == null ? null : file.getBytes(), replace);
+        return new ImportResponse(result.created(), result.updated(), result.deleted());
     }
 
     @GetMapping("/{id}")
@@ -95,7 +96,7 @@ public class NodeTypeController {
         return ResponseEntity.noContent().build();
     }
 
-    public record ImportResponse(int created, int updated) {
+    public record ImportResponse(int created, int updated, int deleted) {
     }
 
     public record NodeTypeRequest(
