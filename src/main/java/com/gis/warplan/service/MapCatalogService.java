@@ -1,14 +1,20 @@
 package com.gis.warplan.service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gis.warplan.domain.GisServer;
 import com.gis.warplan.domain.MapLayer;
+import com.gis.warplan.domain.MapLayerGroup;
+import com.gis.warplan.domain.MapLayerGroupMember;
 import com.gis.warplan.domain.MapViewDefaults;
 import com.gis.warplan.repository.GisServerRepository;
 import com.gis.warplan.repository.MapLayerGroupMemberRepository;
@@ -22,6 +28,12 @@ import com.gis.warplan.web.NotFoundException;
 @Service
 public class MapCatalogService {
 
+    /** Gap between neighbours so one item can be slotted between two others without renumbering. */
+    public static final int ORDER_STEP = 10;
+
+    private static final TypeReference<List<Map<String, Double>>> POINTS_TYPE = new TypeReference<>() {
+    };
+
     private final GisServerRepository servers;
     private final MapLayerRepository layers;
     private final MapViewDefaultsRepository views;
@@ -29,10 +41,11 @@ public class MapCatalogService {
     private final SecretCryptoService crypto;
     private final MapLayerGroupRepository layerGroups;
     private final MapLayerGroupMemberRepository groupMembers;
+    private final ObjectMapper json;
 
     public MapCatalogService(GisServerRepository servers, MapLayerRepository layers, MapViewDefaultsRepository views,
             AuditService audit, SecretCryptoService crypto, MapLayerGroupRepository layerGroups,
-            MapLayerGroupMemberRepository groupMembers) {
+            MapLayerGroupMemberRepository groupMembers, ObjectMapper json) {
         this.servers = servers;
         this.layers = layers;
         this.views = views;
@@ -40,6 +53,7 @@ public class MapCatalogService {
         this.crypto = crypto;
         this.layerGroups = layerGroups;
         this.groupMembers = groupMembers;
+        this.json = json;
     }
 
     @Transactional(readOnly = true)
@@ -61,13 +75,11 @@ public class MapCatalogService {
                                 layer.isDefaultVisible(), layer.getDefaultOpacity(), layer.isTransparent(),
                                 layer.isBaseLayer(), layer.getMinZoom(), layer.getMaxZoom(),
                                 layer.isFootprintEnabled(), layer.getFootprintMinZoom(), layer.getFootprintMaxZoom(),
-                                layer.getFootprintIcon(), layer.getWest(), layer.getSouth(), layer.getEast(),
-                                layer.getNorth());
+                                layer.getFootprintIcon(), readPoints(layer));
                     }).filter(java.util.Objects::nonNull).toList();
-            String wms = group.getGsLayerGroupName();
-            if (wms == null || wms.isBlank()) {
-                wms = members.stream().map(GroupMemberConfig::wmsLayers).reduce((a, b) -> a + "," + b).orElse("");
-            }
+            // Groups live in this catalog. The map asks WMS for the member layers, not a GeoServer layer group.
+            String wms = members.stream().map(GroupMemberConfig::wmsLayers).filter(name -> name != null && !name.isBlank())
+                    .reduce((a, b) -> a + "," + b).orElse("");
             return new GroupConfig(group.getId(), group.getCode(), group.getLabel(), wms, group.getSortOrder(),
                     group.isDefaultVisible(), group.isTransparent(), group.isBaseLayer(), members);
         }).toList();
@@ -154,10 +166,17 @@ public class MapCatalogService {
         }
         MapLayer layer = new MapLayer();
         applyLayer(layer, gisServerId, trimmedCode, label, groupName, wmsLayers, format, transparent, baseLayer,
-                sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom, cqlFilter, attribution, active);
+                sortOrder == null ? nextLayerOrder() : sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom,
+                cqlFilter, attribution, active);
         MapLayer saved = layers.save(layer);
         audit.record("CREATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " created", Map.of());
         return saved;
+    }
+
+    /** A new layer draws above every layer that already exists. */
+    @Transactional(readOnly = true)
+    public int nextLayerOrder() {
+        return layers.maxSortOrder() + ORDER_STEP;
     }
 
     @Transactional
@@ -172,7 +191,8 @@ public class MapCatalogService {
             throw new ConflictException("A map layer with this code already exists.");
         });
         applyLayer(layer, gisServerId, trimmedCode, label, groupName, wmsLayers, format, transparent, baseLayer,
-                sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom, cqlFilter, attribution, active);
+                sortOrder == null ? layer.getSortOrder() : sortOrder, defaultVisible, defaultOpacity, minZoom, maxZoom,
+                cqlFilter, attribution, active);
         MapLayer saved = layers.save(layer);
         audit.record("UPDATE", "MapLayer", saved.getId(), "Map layer " + saved.getCode() + " updated", Map.of());
         return saved;
@@ -249,6 +269,112 @@ public class MapCatalogService {
         }
         audit.record("DELETE", "MapLayer", null, "Bulk deleted " + deleted + " map layer(s)", Map.of("count", deleted));
         return deleted;
+    }
+
+    /**
+     * Save the order shown in Map Layers. Each list is top-first: the first id draws on top.
+     * Unknown ids are skipped.
+     */
+    @Transactional
+    public void saveDrawOrder(List<Long> groupIdsTopFirst, List<Long> layerIdsTopFirst) {
+        if (groupIdsTopFirst != null && !groupIdsTopFirst.isEmpty()) {
+            List<MapLayerGroup> ordered = groupIdsTopFirst.stream().distinct()
+                    .map(id -> id == null ? null : layerGroups.findById(id).orElse(null))
+                    .filter(java.util.Objects::nonNull).toList();
+            layerGroups.saveAll(renumberTopFirst(ordered, MapLayerGroup::getSortOrder, MapLayerGroup::setSortOrder));
+        }
+        if (layerIdsTopFirst != null && !layerIdsTopFirst.isEmpty()) {
+            List<MapLayer> ordered = layerIdsTopFirst.stream().distinct()
+                    .map(id -> id == null ? null : layers.findById(id).orElse(null))
+                    .filter(java.util.Objects::nonNull).toList();
+            layers.saveAll(renumberTopFirst(ordered, MapLayer::getSortOrder, MapLayer::setSortOrder));
+        }
+        audit.record("UPDATE", "MapLayer", null, "Map draw order changed", Map.of());
+    }
+
+    /**
+     * Older catalogs gave everything the same order (100), so the map drew ties in no fixed order.
+     * Where a list has ties, renumber it in the order Map Layers shows it. Lists without ties are left alone.
+     */
+    @Transactional
+    public int normalizeDrawOrder() {
+        int changed = 0;
+        List<MapLayerGroup> allGroups = layerGroups.findAll();
+        if (hasTies(allGroups, MapLayerGroup::getSortOrder)) {
+            List<MapLayerGroup> ordered = allGroups.stream().sorted(java.util.Comparator
+                    .comparing(MapLayerGroup::isBaseLayer)
+                    .thenComparing(MapLayerGroup::getSortOrder, java.util.Comparator.reverseOrder())
+                    .thenComparing(group -> String.valueOf(group.getLabel()), String.CASE_INSENSITIVE_ORDER)
+                    .thenComparing(MapLayerGroup::getId)).toList();
+            List<MapLayerGroup> touched = renumberTopFirst(ordered, MapLayerGroup::getSortOrder,
+                    MapLayerGroup::setSortOrder);
+            layerGroups.saveAll(touched);
+            changed += touched.size();
+        }
+        List<MapLayer> allLayers = layers.findAll();
+        java.util.Comparator<MapLayer> layerOrder = java.util.Comparator
+                .comparing(MapLayer::isBaseLayer)
+                .thenComparing(MapLayer::getSortOrder, java.util.Comparator.reverseOrder())
+                .thenComparing(layer -> String.valueOf(layer.getLabel()), String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(MapLayer::getId);
+        if (hasTies(allLayers, MapLayer::getSortOrder)) {
+            List<MapLayer> touched = renumberTopFirst(allLayers.stream().sorted(layerOrder).toList(),
+                    MapLayer::getSortOrder, MapLayer::setSortOrder);
+            layers.saveAll(touched);
+            changed += touched.size();
+        }
+        Map<Long, MapLayer> layerById = new java.util.HashMap<>();
+        allLayers.forEach(layer -> layerById.put(layer.getId(), layer));
+        for (MapLayerGroup group : allGroups) {
+            List<MapLayerGroupMember> rows = groupMembers
+                    .findByGroupIdOrderBySortOrderAscIdAsc(group.getId());
+            if (!hasTies(rows, MapLayerGroupMember::getSortOrder)) {
+                continue;
+            }
+            List<MapLayerGroupMember> ordered = rows.stream().sorted(java.util.Comparator
+                    .comparing((MapLayerGroupMember member) -> {
+                        MapLayer layer = layerById.get(member.getMapLayerId());
+                        return layer != null && layer.isBaseLayer();
+                    })
+                    .thenComparing(MapLayerGroupMember::getSortOrder,
+                            java.util.Comparator.reverseOrder())
+                    .thenComparing(member -> {
+                        MapLayer layer = layerById.get(member.getMapLayerId());
+                        return layer == null ? "" : String.valueOf(layer.getLabel());
+                    }, String.CASE_INSENSITIVE_ORDER)
+                    .thenComparing(MapLayerGroupMember::getId)).toList();
+            List<MapLayerGroupMember> touched = renumberTopFirst(ordered,
+                    MapLayerGroupMember::getSortOrder,
+                    MapLayerGroupMember::setSortOrder);
+            groupMembers.saveAll(touched);
+            changed += touched.size();
+        }
+        return changed;
+    }
+
+    /** Top item gets the highest number. Returns only the items whose number changed. */
+    public static <T> List<T> renumberTopFirst(List<T> topFirst, java.util.function.ToIntFunction<T> getter,
+            java.util.function.ObjIntConsumer<T> setter) {
+        List<T> touched = new java.util.ArrayList<>();
+        int order = topFirst.size() * ORDER_STEP;
+        for (T item : topFirst) {
+            if (getter.applyAsInt(item) != order) {
+                setter.accept(item, order);
+                touched.add(item);
+            }
+            order -= ORDER_STEP;
+        }
+        return touched;
+    }
+
+    private static <T> boolean hasTies(List<T> items, java.util.function.ToIntFunction<T> getter) {
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (T item : items) {
+            if (!seen.add(getter.applyAsInt(item))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -348,7 +474,7 @@ public class MapCatalogService {
     }
 
     private void applyLayer(MapLayer layer, Long gisServerId, String code, String label, String groupName,
-            String wmsLayers, String format, Boolean transparent, Boolean baseLayer, Integer sortOrder,
+            String wmsLayers, String format, Boolean transparent, Boolean baseLayer, int sortOrder,
             Boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
             String attribution, Boolean active) {
         if (label == null || label.isBlank()) {
@@ -356,6 +482,10 @@ public class MapCatalogService {
         }
         if (wmsLayers == null || wmsLayers.isBlank()) {
             throw new BadRequestException("WMS layers name is required.");
+        }
+        if (minZoom != null && maxZoom != null && minZoom >= maxZoom) {
+            throw new BadRequestException("Max zoom must be higher than Min zoom.",
+                    Map.of("maxZoom", "Must be higher than Min zoom (" + minZoom + ")."));
         }
         layer.setGisServerId(gisServerId);
         layer.setCode(code);
@@ -365,7 +495,7 @@ public class MapCatalogService {
         layer.setFormat(format == null || format.isBlank() ? "image/png" : format.trim());
         layer.setTransparent(Boolean.TRUE.equals(transparent));
         layer.setBaseLayer(Boolean.TRUE.equals(baseLayer));
-        layer.setSortOrder(sortOrder == null ? 100 : sortOrder);
+        layer.setSortOrder(sortOrder);
         layer.setDefaultVisible(defaultVisible == null || defaultVisible);
         layer.setDefaultOpacity(defaultOpacity == null ? BigDecimal.ONE : defaultOpacity);
         layer.setMinZoom(minZoom);
@@ -375,18 +505,164 @@ public class MapCatalogService {
         layer.setActive(active == null || active);
     }
 
+    /**
+     * The footprint stands in for the layer while the map is zoomed out past Min zoom. It needs Min
+     * zoom and at least one place (from GeoServer features). West/South/East/North are not entered by
+     * the user; they are filled from the places when saving.
+     */
+    public void validateFootprint(Boolean footprintEnabled, Integer minZoom, Integer footprintMinZoom,
+            List<Map<String, Double>> points) {
+        if (!Boolean.TRUE.equals(footprintEnabled)) {
+            return;
+        }
+        Map<String, String> errors = new java.util.LinkedHashMap<>();
+        if (cleanPoints(points).isEmpty()) {
+            errors.put("footprintPoints", "Read places from GeoServer, or turn the footprint off.");
+        }
+        if (minZoom == null) {
+            errors.put("minZoom", "Set Min zoom. The footprint shows below it.");
+        } else if (footprintMinZoom != null && footprintMinZoom >= minZoom) {
+            errors.put("footprintMinZoom", "Must be lower than Min zoom (" + minZoom + ").");
+        }
+        if (!errors.isEmpty()) {
+            String message = errors.containsKey("minZoom")
+                    ? "The footprint needs a Min zoom."
+                    : errors.containsKey("footprintPoints")
+                            ? "The footprint needs places from GeoServer."
+                            : "Check the footprint settings.";
+            throw new BadRequestException(message, errors);
+        }
+    }
+
     @Transactional
     public MapLayer saveFootprint(MapLayer layer, Boolean footprintEnabled, Integer footprintMinZoom,
-            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
+            Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> points) {
+        List<Map<String, Double>> clean = cleanPoints(points);
+        validateFootprint(footprintEnabled, layer.getMinZoom(), footprintMinZoom, clean);
         layer.setFootprintEnabled(Boolean.TRUE.equals(footprintEnabled));
         layer.setFootprintMinZoom(footprintMinZoom);
         layer.setFootprintMaxZoom(footprintMaxZoom);
         layer.setFootprintIcon(blankToNull(footprintIcon));
-        layer.setWest(west);
-        layer.setSouth(south);
-        layer.setEast(east);
-        layer.setNorth(north);
+        if (!Boolean.TRUE.equals(footprintEnabled)) {
+            layer.setFootprintPoints(null);
+            layer.setWest(null);
+            layer.setSouth(null);
+            layer.setEast(null);
+            layer.setNorth(null);
+            return layers.save(layer);
+        }
+        double[] box = unionOf(clean);
+        layer.setFootprintPoints(writePoints(clean));
+        layer.setWest(box[0]);
+        layer.setSouth(box[1]);
+        layer.setEast(box[2]);
+        layer.setNorth(box[3]);
         return layers.save(layer);
+    }
+
+    public List<Map<String, Double>> readPoints(MapLayer layer) {
+        if (layer == null) {
+            return List.of();
+        }
+        List<Map<String, Double>> stored = parsePoints(layer.getFootprintPoints());
+        if (!stored.isEmpty()) {
+            return stored;
+        }
+        if (layer.getWest() == null || layer.getSouth() == null || layer.getEast() == null || layer.getNorth() == null) {
+            return List.of();
+        }
+        Map<String, Double> centre = new LinkedHashMap<>();
+        centre.put("lon", (layer.getWest() + layer.getEast()) / 2.0);
+        centre.put("lat", (layer.getSouth() + layer.getNorth()) / 2.0);
+        centre.put("west", layer.getWest());
+        centre.put("south", layer.getSouth());
+        centre.put("east", layer.getEast());
+        centre.put("north", layer.getNorth());
+        return List.of(centre);
+    }
+
+    private List<Map<String, Double>> parsePoints(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        try {
+            return cleanPoints(json.readValue(raw, POINTS_TYPE));
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private String writePoints(List<Map<String, Double>> points) {
+        List<Map<String, Double>> clean = cleanPoints(points);
+        if (clean.isEmpty()) {
+            return null;
+        }
+        try {
+            return json.writeValueAsString(clean);
+        } catch (Exception ex) {
+            throw new BadRequestException("Footprint places could not be saved.");
+        }
+    }
+
+    private static List<Map<String, Double>> cleanPoints(List<Map<String, Double>> points) {
+        if (points == null || points.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Double>> out = new ArrayList<>();
+        for (Map<String, Double> row : points) {
+            if (row == null) {
+                continue;
+            }
+            Double lon = number(row.get("lon"));
+            Double lat = number(row.get("lat"));
+            if (lon == null || lat == null || lon < -180 || lon > 180 || lat < -90 || lat > 90) {
+                continue;
+            }
+            Double west = number(row.get("west"));
+            Double south = number(row.get("south"));
+            Double east = number(row.get("east"));
+            Double north = number(row.get("north"));
+            if (west == null || south == null || east == null || north == null || west > east || south > north) {
+                west = lon;
+                south = lat;
+                east = lon;
+                north = lat;
+            }
+            Map<String, Double> clean = new LinkedHashMap<>();
+            clean.put("lon", lon);
+            clean.put("lat", lat);
+            clean.put("west", west);
+            clean.put("south", south);
+            clean.put("east", east);
+            clean.put("north", north);
+            out.add(clean);
+            if (out.size() >= 200) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static double[] unionOf(List<Map<String, Double>> points) {
+        double west = points.get(0).get("west");
+        double south = points.get(0).get("south");
+        double east = points.get(0).get("east");
+        double north = points.get(0).get("north");
+        for (Map<String, Double> point : points) {
+            west = Math.min(west, point.get("west"));
+            south = Math.min(south, point.get("south"));
+            east = Math.max(east, point.get("east"));
+            north = Math.max(north, point.get("north"));
+        }
+        return new double[] { west, south, east, north };
+    }
+
+    private static Double number(Object value) {
+        if (value instanceof Number number) {
+            double raw = number.doubleValue();
+            return Double.isFinite(raw) ? raw : null;
+        }
+        return null;
     }
 
     private void clearDefaultServers(Long keepId) {
@@ -426,7 +702,7 @@ public class MapCatalogService {
     public record GroupMemberConfig(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
             Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
-            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
+            Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints) {
     }
 
     public record GroupConfig(Long id, String code, String label, String wmsLayers, int sortOrder,

@@ -1,21 +1,21 @@
 package com.gis.warplan.service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.gis.warplan.domain.GisServer;
 import com.gis.warplan.domain.MapLayer;
 import com.gis.warplan.domain.MapLayerGroup;
 import com.gis.warplan.domain.MapLayerGroupMember;
 import com.gis.warplan.repository.MapLayerGroupMemberRepository;
 import com.gis.warplan.repository.MapLayerGroupRepository;
 import com.gis.warplan.repository.MapLayerRepository;
-import com.gis.warplan.service.geoserver.GeoServerRestClient;
-import com.gis.warplan.service.geoserver.GeoServerRestClient.Connection;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -27,19 +27,14 @@ public class MapLayerGroupService {
     private final MapLayerGroupMemberRepository members;
     private final MapLayerRepository layers;
     private final MapCatalogService catalog;
-    private final GeoServerConnectionService connections;
-    private final GeoServerRestClient client;
     private final AuditService audit;
 
     public MapLayerGroupService(MapLayerGroupRepository groups, MapLayerGroupMemberRepository members,
-            MapLayerRepository layers, MapCatalogService catalog, GeoServerConnectionService connections,
-            GeoServerRestClient client, AuditService audit) {
+            MapLayerRepository layers, MapCatalogService catalog, AuditService audit) {
         this.groups = groups;
         this.members = members;
         this.layers = layers;
         this.catalog = catalog;
-        this.connections = connections;
-        this.client = client;
         this.audit = audit;
     }
 
@@ -77,13 +72,10 @@ public class MapLayerGroupService {
             throw new ConflictException("A layer group with this name already exists for this server.");
         }
         MapLayerGroup group = new MapLayerGroup();
-        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
-                baseLayer);
+        apply(group, gisServerId, trimmed, label, sortOrder == null ? nextGroupOrder() : sortOrder, defaultVisible,
+                active, transparent, baseLayer);
         MapLayerGroup saved = groups.save(group);
         replaceMembers(saved, memberInputs);
-        if (syncToGeoServer) {
-            syncGroupToGeoServer(saved.getId());
-        }
         audit.record("CREATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " created", Map.of());
         return saved;
     }
@@ -105,14 +97,11 @@ public class MapLayerGroupService {
                         throw new ConflictException("A layer group with this name already exists for this server.");
                     });
         }
-        apply(group, gisServerId, trimmed, label, gsLayerGroupName, sortOrder, defaultVisible, active, transparent,
-                baseLayer);
+        apply(group, gisServerId, trimmed, label, sortOrder == null ? group.getSortOrder() : sortOrder, defaultVisible,
+                active, transparent, baseLayer);
         MapLayerGroup saved = groups.save(group);
         if (memberInputs != null) {
             replaceMembers(saved, memberInputs);
-        }
-        if (syncToGeoServer) {
-            syncGroupToGeoServer(saved.getId());
         }
         audit.record("UPDATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " updated", Map.of());
         return saved;
@@ -133,8 +122,7 @@ public class MapLayerGroupService {
     }
 
     /**
-     * @param syncToGeoServer when false, only updates Warplan catalog (used when importing a group
-     *                        that already exists on GeoServer — rewriting it triggers GS catalog bugs).
+     * Groups are stored only in Warplan. {@code syncToGeoServer} is ignored.
      */
     @Transactional
     public MapLayerGroup upsertFromPublish(Long gisServerId, String groupCode, String label, String gsLayerGroupName,
@@ -146,25 +134,52 @@ public class MapLayerGroupService {
         String resolvedLabel = label == null || label.isBlank()
                 ? (group.getLabel() == null || group.getLabel().isBlank() ? code : group.getLabel())
                 : label.trim();
-        String resolvedGs = gsLayerGroupName;
-        if ((resolvedGs == null || resolvedGs.isBlank()) && !creating) {
-            resolvedGs = group.getGsLayerGroupName();
-        }
-        apply(group, gisServerId, code, resolvedLabel, resolvedGs,
-                creating ? 100 : group.getSortOrder(), creating ? false : group.isDefaultVisible(), true,
+        apply(group, gisServerId, code, resolvedLabel,
+                creating ? nextGroupOrder() : group.getSortOrder(), creating ? true : group.isDefaultVisible(), true,
                 creating ? true : group.isTransparent(), creating ? false : group.isBaseLayer());
         MapLayerGroup saved = groups.save(group);
+        // GeoServer and publish jobs list members bottom-first, so the last one draws on top.
         List<MemberInput> inputs = new ArrayList<>();
-        int order = 10;
+        int order = MapCatalogService.ORDER_STEP;
         for (Long layerId : mapLayerIds) {
             inputs.add(new MemberInput(layerId, order, null));
-            order += 10;
+            order += MapCatalogService.ORDER_STEP;
         }
         replaceMembers(saved, inputs);
-        if (syncToGeoServer) {
-            createOnGeoServerIfFree(saved.getId());
-        }
         return saved;
+    }
+
+    /** A new group draws above every group that already exists. */
+    @Transactional(readOnly = true)
+    public int nextGroupOrder() {
+        return groups.maxSortOrder() + MapCatalogService.ORDER_STEP;
+    }
+
+    /**
+     * Save the member order shown in Map Layers. {@code layerIdsTopFirst} starts with the layer drawn on top.
+     * Members left out keep their relative order underneath.
+     */
+    @Transactional
+    public void reorderMembers(Long groupId, List<Long> layerIdsTopFirst) {
+        MapLayerGroup group = get(groupId);
+        Map<Long, MapLayerGroupMember> byLayer = new java.util.LinkedHashMap<>();
+        List<MapLayerGroupMember> current = new ArrayList<>(membersOf(groupId));
+        current.sort(java.util.Comparator.comparingInt(MapLayerGroupMember::getSortOrder).reversed()
+                .thenComparing(MapLayerGroupMember::getId));
+        current.forEach(member -> byLayer.put(member.getMapLayerId(), member));
+        List<MapLayerGroupMember> ordered = new ArrayList<>();
+        if (layerIdsTopFirst != null) {
+            for (Long layerId : layerIdsTopFirst) {
+                MapLayerGroupMember member = layerId == null ? null : byLayer.remove(layerId);
+                if (member != null) {
+                    ordered.add(member);
+                }
+            }
+        }
+        ordered.addAll(byLayer.values());
+        members.saveAll(MapCatalogService.renumberTopFirst(ordered, MapLayerGroupMember::getSortOrder,
+                MapLayerGroupMember::setSortOrder));
+        audit.record("UPDATE", "MapLayerGroup", group.getId(), "Layer order changed in " + group.getCode(), Map.of());
     }
 
     /**
@@ -184,26 +199,32 @@ public class MapLayerGroupService {
         MapLayerGroup group = resolveExisting(gisServerId, trimmed, trimmed).orElseGet(MapLayerGroup::new);
         boolean creating = group.getId() == null;
         if (creating) {
-            apply(group, gisServerId, uniqueCode(slug(trimmed)), trimmed, null, 100, false, true, true, false);
-            group = groups.save(group);
+            apply(group, gisServerId, uniqueCode(slug(trimmed)), trimmed, nextGroupOrder(), true, true, true, false);
+        } else {
+            group.setGsLayerGroupName(null);
         }
-        List<MapLayerGroupMember> current = membersOf(group.getId());
-        java.util.LinkedHashSet<Long> ordered = new java.util.LinkedHashSet<>();
-        for (MapLayerGroupMember member : current) {
-            ordered.add(member.getMapLayerId());
+        group = groups.save(group);
+        List<MapLayerGroupMember> current = new ArrayList<>(membersOf(group.getId()));
+        current.sort(java.util.Comparator.comparingInt(MapLayerGroupMember::getSortOrder).reversed()
+                .thenComparing(MapLayerGroupMember::getId));
+        // Newly added layers go on top, in the order they were picked. Layers already here keep their order.
+        java.util.LinkedHashSet<Long> topFirst = new java.util.LinkedHashSet<>();
+        Set<Long> existing = new HashSet<>();
+        current.forEach(member -> existing.add(member.getMapLayerId()));
+        for (Long layerId : mapLayerIds) {
+            if (layerId != null && !existing.contains(layerId)) {
+                topFirst.add(layerId);
+            }
         }
-        ordered.addAll(mapLayerIds);
+        current.forEach(member -> topFirst.add(member.getMapLayerId()));
         List<MemberInput> inputs = new ArrayList<>();
-        int order = 10;
-        for (Long layerId : ordered) {
+        int order = topFirst.size() * MapCatalogService.ORDER_STEP;
+        for (Long layerId : topFirst) {
             inputs.add(new MemberInput(layerId, order, null));
-            order += 10;
+            order -= MapCatalogService.ORDER_STEP;
         }
         replaceMembers(group, inputs);
-        if (!syncToGeoServer) {
-            return null;
-        }
-        return createOnGeoServerIfFree(group.getId());
+        return null;
     }
 
     /**
@@ -294,124 +315,57 @@ public class MapLayerGroupService {
         return cleaned.isBlank() ? "group" : cleaned;
     }
 
-    @Transactional
-    public void syncGroupToGeoServer(Long groupId) {
-        MapLayerGroup group = get(groupId);
-        GisServer server = catalog.getServer(group.getGisServerId());
-        List<MapLayerGroupMember> memberRows = membersOf(groupId);
-        if (memberRows.isEmpty()) {
-            return;
-        }
-        List<String> layerNames = new ArrayList<>();
-        List<String> styles = new ArrayList<>();
-        for (MapLayerGroupMember member : memberRows) {
-            MapLayer layer = layers.findById(member.getMapLayerId())
-                    .orElseThrow(() -> new BadRequestException("Group member layer missing: " + member.getMapLayerId()));
-            layerNames.add(layer.getWmsLayers());
-            styles.add(member.getStyleName() == null ? "" : member.getStyleName());
-        }
-        String workspace = server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank()
-                ? "ne"
-                : server.getWorkspaceDefault();
-        String gsName = group.getGsLayerGroupName() == null || group.getGsLayerGroupName().isBlank()
-                ? group.getCode()
-                : stripWorkspace(group.getGsLayerGroupName());
-        Connection connection = connections.connectionFor(server);
-        client.createOrUpdateLayerGroup(connection, workspace, gsName, layerNames, styles);
-        group.setGsLayerGroupName(workspace + ":" + gsName);
-        groups.save(group);
-    }
-
     /**
-     * Create the GeoServer group when that name is free.
-     * When the name is already taken, the GeoServer group is left as it is and this
-     * Warplan group stays app-only so the map does not draw the old picture.
-     *
-     * @return a message when the name was already taken, otherwise null
+     * Keep existing membership rows and update them. Inserting a replacement before the old row
+     * is deleted hits the unique (group, layer) key and every save looks like a conflict.
      */
-    @Transactional
-    public String createOnGeoServerIfFree(Long groupId) {
-        MapLayerGroup group = get(groupId);
-        GisServer server = catalog.getServer(group.getGisServerId());
-        List<MapLayerGroupMember> memberRows = membersOf(groupId);
-        if (memberRows.isEmpty()) {
-            return null;
-        }
-        String workspace = server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank()
-                ? "ne"
-                : server.getWorkspaceDefault();
-        String gsName = group.getGsLayerGroupName() == null || group.getGsLayerGroupName().isBlank()
-                ? group.getCode()
-                : stripWorkspace(group.getGsLayerGroupName());
-        Connection connection = connections.connectionFor(server);
-        if (geoNameTaken(connection, workspace, gsName)) {
-            group.setGsLayerGroupName(null);
-            groups.save(group);
-            return "GeoServer already has a group named " + gsName
-                    + ". It was left unchanged. This group stays in the app only.";
-        }
-        List<String> layerNames = new ArrayList<>();
-        List<String> styles = new ArrayList<>();
-        for (MapLayerGroupMember member : memberRows) {
-            MapLayer layer = layers.findById(member.getMapLayerId())
-                    .orElseThrow(() -> new BadRequestException("Group member layer missing: " + member.getMapLayerId()));
-            layerNames.add(layer.getWmsLayers());
-            styles.add(member.getStyleName() == null ? "" : member.getStyleName());
-        }
-        client.createOrUpdateLayerGroup(connection, workspace, gsName, layerNames, styles);
-        group.setGsLayerGroupName(workspace + ":" + gsName);
-        groups.save(group);
-        return null;
-    }
-
-    private boolean geoNameTaken(Connection connection, String workspace, String gsName) {
-        if (client.listLayerGroups(connection, workspace).stream().anyMatch(gsName::equalsIgnoreCase)) {
-            return true;
-        }
-        for (String name : client.listLayerGroups(connection)) {
-            String shortName = name.contains(":") ? name.substring(name.indexOf(':') + 1) : name;
-            if (shortName.equalsIgnoreCase(gsName) || name.equalsIgnoreCase(gsName)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void replaceMembers(MapLayerGroup group, List<MemberInput> memberInputs) {
-        members.deleteByGroupId(group.getId());
-        if (memberInputs == null) {
-            return;
+        Map<Long, MapLayerGroupMember> current = new HashMap<>();
+        for (MapLayerGroupMember member : members.findByGroupIdOrderBySortOrderAscIdAsc(group.getId())) {
+            current.put(member.getMapLayerId(), member);
         }
-        int fallbackOrder = 10;
-        for (MemberInput input : memberInputs) {
-            if (input == null || input.mapLayerId() == null) {
-                continue;
+        Set<Long> keep = new HashSet<>();
+        // A member sent without an order keeps its list position: the first one draws on top.
+        int fallbackOrder = (memberInputs == null ? 0 : memberInputs.size()) * MapCatalogService.ORDER_STEP;
+        if (memberInputs != null) {
+            for (MemberInput input : memberInputs) {
+                if (input == null || input.mapLayerId() == null || !keep.add(input.mapLayerId())) {
+                    continue;
+                }
+                MapLayer layer = layers.findById(input.mapLayerId())
+                        .orElseThrow(() -> new BadRequestException("Map layer " + input.mapLayerId() + " does not exist."));
+                if (!layer.getGisServerId().equals(group.getGisServerId())) {
+                    throw new BadRequestException("Layer " + layer.getCode() + " belongs to a different GIS server.");
+                }
+                MapLayerGroupMember member = current.get(input.mapLayerId());
+                if (member == null) {
+                    member = new MapLayerGroupMember();
+                    member.setGroupId(group.getId());
+                    member.setMapLayerId(input.mapLayerId());
+                }
+                member.setSortOrder(input.sortOrder() == null ? fallbackOrder : input.sortOrder());
+                member.setStyleName(blankToNull(input.styleName()));
+                members.save(member);
+                fallbackOrder -= MapCatalogService.ORDER_STEP;
             }
-            MapLayer layer = layers.findById(input.mapLayerId())
-                    .orElseThrow(() -> new BadRequestException("Map layer " + input.mapLayerId() + " does not exist."));
-            if (!layer.getGisServerId().equals(group.getGisServerId())) {
-                throw new BadRequestException("Layer " + layer.getCode() + " belongs to a different GIS server.");
+        }
+        for (MapLayerGroupMember member : current.values()) {
+            if (!keep.contains(member.getMapLayerId())) {
+                members.delete(member);
             }
-            MapLayerGroupMember member = new MapLayerGroupMember();
-            member.setGroupId(group.getId());
-            member.setMapLayerId(input.mapLayerId());
-            member.setSortOrder(input.sortOrder() == null ? fallbackOrder : input.sortOrder());
-            member.setStyleName(blankToNull(input.styleName()));
-            members.save(member);
-            fallbackOrder += 10;
         }
     }
 
-    private void apply(MapLayerGroup group, Long gisServerId, String code, String label, String gsLayerGroupName,
-            Integer sortOrder, Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer) {
+    private void apply(MapLayerGroup group, Long gisServerId, String code, String label, int sortOrder,
+            Boolean defaultVisible, Boolean active, Boolean transparent, Boolean baseLayer) {
         if (label == null || label.isBlank()) {
             throw new BadRequestException("Label is required.");
         }
         group.setGisServerId(gisServerId);
         group.setCode(code);
         group.setLabel(label.trim());
-        group.setGsLayerGroupName(blankToNull(gsLayerGroupName));
-        group.setSortOrder(sortOrder == null ? 100 : sortOrder);
+        group.setGsLayerGroupName(null);
+        group.setSortOrder(sortOrder);
         group.setDefaultVisible(Boolean.TRUE.equals(defaultVisible));
         group.setTransparent(transparent == null || transparent);
         group.setBaseLayer(Boolean.TRUE.equals(baseLayer));
@@ -436,11 +390,6 @@ public class MapLayerGroupService {
             group.setBaseLayer(baseLayer);
         }
         return groups.save(group);
-    }
-
-    private static String stripWorkspace(String name) {
-        int idx = name.indexOf(':');
-        return idx >= 0 ? name.substring(idx + 1) : name;
     }
 
     private static String requireCode(String code) {

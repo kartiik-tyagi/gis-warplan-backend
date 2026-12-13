@@ -1,8 +1,15 @@
 package com.gis.warplan.domain.enums;
 
+import java.util.List;
+
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
+import lombok.Getter;
+import lombok.Setter;
 
 /** One entity per dropdown list. The catalogue is the only place that names these classes. */
 public final class EnumEntities {
@@ -52,7 +59,6 @@ public final class EnumEntities {
 
     @Entity
     @Table(name = "enum_land_unit")
-    @IdClass(EnumSideKey.class)
     public static class LandUnit extends SideEnum {
     }
 
@@ -93,7 +99,41 @@ public final class EnumEntities {
 
     @Entity
     @Table(name = "enum_lrv_type")
-    public static class LrvType extends PlainEnum {
+    @Getter
+    @Setter
+    public static class LrvType extends SideEnum {
+
+        /** Roles that may pick this type when planning. Empty means no role. */
+        @JdbcTypeCode(SqlTypes.JSON)
+        private List<Long> allowedRoleIds;
+    }
+
+    @Entity
+    @Table(name = "enum_lrv_base")
+    @Getter
+    @Setter
+    public static class LrvBase extends SideEnum {
+
+        @Column(nullable = false)
+        private Double latitude;
+
+        @Column(nullable = false)
+        private Double longitude;
+    }
+
+    @Entity
+    @Table(name = "enum_air_weapon_category")
+    public static class AirWeaponCategory extends SideEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_land_weapon_category")
+    public static class LandWeaponCategory extends SideEnum {
+    }
+
+    @Entity
+    @Table(name = "enum_naval_weapon_category")
+    public static class NavalWeaponCategory extends SideEnum {
     }
 
     @Entity
@@ -188,7 +228,6 @@ public final class EnumEntities {
 
     @Entity
     @Table(name = "enum_absb_unit_level")
-    @IdClass(EnumSideKey.class)
     public static class AbsbUnitLevel extends SideEnum {
     }
 
@@ -239,7 +278,7 @@ public final class EnumEntities {
 
     @Entity
     @Table(name = "enum_land_arm_type")
-    public static class LandArmType extends PlainEnum {
+    public static class LandArmType extends SideEnum {
     }
 
     @Entity

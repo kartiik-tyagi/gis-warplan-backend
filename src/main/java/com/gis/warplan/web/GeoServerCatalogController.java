@@ -100,6 +100,14 @@ public class GeoServerCatalogController {
         return imports.extent(gisServerId, wmsLayers);
     }
 
+    /** Overall box plus one mark per feature place — used when setting up a footprint. */
+    @GetMapping("/gs/footprint-places")
+    public Map<String, Object> footprintPlaces(@RequestParam("gisServerId") Long gisServerId,
+            @RequestParam("wmsLayers") String wmsLayers) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        return imports.footprintPlaces(gisServerId, wmsLayers);
+    }
+
     @PostMapping("/gs/import-layers")
     public Map<String, Object> importLayers(@Valid @RequestBody ImportLayersRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
@@ -145,10 +153,11 @@ public class GeoServerCatalogController {
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/layer-groups/{id}/sync")
-    public LayerGroupResponse syncGroup(@PathVariable Long id) {
+    /** {@code layerIds} is top-first: the first layer draws on top inside the group. */
+    @PostMapping("/layer-groups/{id}/member-order")
+    public LayerGroupResponse reorderMembers(@PathVariable Long id, @RequestBody MemberOrderRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
-        groups.syncGroupToGeoServer(id);
+        groups.reorderMembers(id, request.layerIds());
         return toResponse(groups.get(id));
     }
 
@@ -192,6 +201,9 @@ public class GeoServerCatalogController {
     }
 
     public record MemberRequest(@NotNull Long mapLayerId, Integer sortOrder, String styleName) {
+    }
+
+    public record MemberOrderRequest(List<Long> layerIds) {
     }
 
     public record LayerGroupRequest(@NotNull Long gisServerId, @NotBlank @Size(max = 64) String code,

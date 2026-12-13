@@ -48,6 +48,7 @@ public class JwtService {
                 .subject(String.valueOf(principal.userId()))
                 .claim("name", principal.name())
                 .claim("roles", principal.roleCodes())
+                .claim("roleIds", principal.roleIds())
                 .claim("functionalities", principal.functionalityCodes())
                 .claim("administeredSideId", principal.administeredSideId())
                 .issuedAt(Date.from(issuedAt))
@@ -70,6 +71,7 @@ public class JwtService {
                     Long.valueOf(claims.getSubject()),
                     claims.get("name", String.class),
                     strings(claims.get("roles")),
+                    longs(claims.get("roleIds")),
                     strings(claims.get("functionalities")),
                     administeredSideId,
                     claims.getId()));
@@ -82,6 +84,13 @@ public class JwtService {
     private static List<String> strings(Object value) {
         if (value instanceof List<?> list) {
             return list.stream().map(String::valueOf).toList();
+        }
+        return List.of();
+    }
+
+    private static List<Long> longs(Object value) {
+        if (value instanceof List<?> list) {
+            return list.stream().filter(Number.class::isInstance).map(item -> ((Number) item).longValue()).toList();
         }
         return List.of();
     }

@@ -332,6 +332,185 @@ public class GeoServerRestClient {
     }
 
     /**
+     * One place where a vector feature sits. Used for footprint marks when zoomed out.
+     */
+    public record FeaturePlace(double lon, double lat, double west, double south, double east, double north) {
+    }
+
+    /**
+     * Sample feature places from WFS GeoJSON. Raster layers or empty responses return an empty list.
+     * Dense layers are thinned to {@code maxMarks} so the map stays readable.
+     */
+    public List<FeaturePlace> featurePlaces(Connection connection, String wfsUrl, String typeName, int fetchLimit,
+            int maxMarks) {
+        if (wfsUrl == null || wfsUrl.isBlank() || typeName == null || typeName.isBlank()) {
+            return List.of();
+        }
+        int limit = Math.max(1, Math.min(fetchLimit, 1000));
+        int keep = Math.max(1, Math.min(maxMarks, 200));
+        String base = wfsUrl.trim();
+        String join = base.contains("?") ? "&" : "?";
+        String url = base + join + "service=WFS&version=1.1.0&request=GetFeature&typeName=" + enc(typeName.trim())
+                + "&outputFormat=" + enc("application/json") + "&srsName=EPSG:4326&maxFeatures=" + limit;
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(TIMEOUT)
+                    .header("Accept", "application/json").GET();
+            if (connection != null && connection.username() != null && !connection.username().isBlank()) {
+                builder.header("Authorization", connection.authHeader());
+            }
+            HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                return List.of();
+            }
+            JsonNode root = mapper.readTree(response.body() == null ? "{}" : response.body());
+            JsonNode features = root.path("features");
+            if (!features.isArray() || features.isEmpty()) {
+                return List.of();
+            }
+            List<FeaturePlace> places = new ArrayList<>();
+            for (JsonNode feature : features) {
+                FeaturePlace place = placeFromFeature(feature);
+                if (place != null) {
+                    places.add(place);
+                }
+            }
+            return thinPlaces(places, keep);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private static FeaturePlace placeFromFeature(JsonNode feature) {
+        if (feature == null || !feature.isObject()) {
+            return null;
+        }
+        double[] box = bboxFromNode(feature.path("bbox"));
+        if (box == null) {
+            box = bboxFromGeometry(feature.path("geometry"));
+        }
+        if (box == null) {
+            return null;
+        }
+        double west = box[0];
+        double south = box[1];
+        double east = box[2];
+        double north = box[3];
+        if (!(west <= east) || !(south <= north)) {
+            return null;
+        }
+        return new FeaturePlace((west + east) / 2.0, (south + north) / 2.0, west, south, east, north);
+    }
+
+    private static double[] bboxFromNode(JsonNode bbox) {
+        if (bbox == null || !bbox.isArray() || bbox.size() < 4) {
+            return null;
+        }
+        double a = bbox.get(0).asDouble(Double.NaN);
+        double b = bbox.get(1).asDouble(Double.NaN);
+        double c = bbox.get(2).asDouble(Double.NaN);
+        double d = bbox.get(3).asDouble(Double.NaN);
+        if (!Double.isFinite(a) || !Double.isFinite(b) || !Double.isFinite(c) || !Double.isFinite(d)) {
+            return null;
+        }
+        return new double[] { Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d) };
+    }
+
+    private static double[] bboxFromGeometry(JsonNode geometry) {
+        if (geometry == null || !geometry.isObject()) {
+            return null;
+        }
+        String type = text(geometry, "type");
+        JsonNode coordinates = geometry.path("coordinates");
+        if ("GeometryCollection".equalsIgnoreCase(type)) {
+            double[] union = null;
+            for (JsonNode part : geometry.path("geometries")) {
+                union = unionBox(union, bboxFromGeometry(part));
+            }
+            return union;
+        }
+        return bboxFromCoordinates(coordinates);
+    }
+
+    private static double[] bboxFromCoordinates(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return null;
+        }
+        if (node.isArray() && node.size() >= 2 && node.get(0).isNumber() && node.get(1).isNumber()) {
+            double lon = node.get(0).asDouble();
+            double lat = node.get(1).asDouble();
+            if (!Double.isFinite(lon) || !Double.isFinite(lat)) {
+                return null;
+            }
+            return new double[] { lon, lat, lon, lat };
+        }
+        if (!node.isArray()) {
+            return null;
+        }
+        double[] union = null;
+        for (JsonNode child : node) {
+            union = unionBox(union, bboxFromCoordinates(child));
+        }
+        return union;
+    }
+
+    private static double[] unionBox(double[] a, double[] b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return new double[] {
+                Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])
+        };
+    }
+
+    /** Keep one place per grid cell when there are too many features to mark individually. */
+    static List<FeaturePlace> thinPlaces(List<FeaturePlace> places, int maxMarks) {
+        if (places == null || places.isEmpty() || places.size() <= maxMarks) {
+            return places == null ? List.of() : places;
+        }
+        double west = places.get(0).west();
+        double south = places.get(0).south();
+        double east = places.get(0).east();
+        double north = places.get(0).north();
+        for (FeaturePlace place : places) {
+            west = Math.min(west, place.west());
+            south = Math.min(south, place.south());
+            east = Math.max(east, place.east());
+            north = Math.max(north, place.north());
+        }
+        int cols = Math.max(1, (int) Math.ceil(Math.sqrt(maxMarks)));
+        double width = Math.max(east - west, 1e-9);
+        double height = Math.max(north - south, 1e-9);
+        Map<String, FeaturePlace> cells = new LinkedHashMap<>();
+        for (FeaturePlace place : places) {
+            int col = Math.min(cols - 1, (int) ((place.lon() - west) / width * cols));
+            int row = Math.min(cols - 1, (int) ((place.lat() - south) / height * cols));
+            String key = col + ":" + row;
+            FeaturePlace existing = cells.get(key);
+            if (existing == null) {
+                cells.put(key, place);
+            } else {
+                cells.put(key, new FeaturePlace(
+                        (existing.lon() + place.lon()) / 2.0,
+                        (existing.lat() + place.lat()) / 2.0,
+                        Math.min(existing.west(), place.west()),
+                        Math.min(existing.south(), place.south()),
+                        Math.max(existing.east(), place.east()),
+                        Math.max(existing.north(), place.north())));
+            }
+        }
+        return new ArrayList<>(cells.values());
+    }
+
+    /**
      * GeoServer keeps two boxes: native (the layer CRS) and lat/lon (EPSG:4326).
      * SKIP leaves them alone. DATA asks GeoServer to measure the file.
      * CRS fills the declared CRS area. MANUAL writes the numbers the user typed.

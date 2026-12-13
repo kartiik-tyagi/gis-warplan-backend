@@ -85,8 +85,8 @@ public class AuthService {
         userService.ensureMarkedSide(user);
         List<String> roleCodes = access.resolveRoleCodes(user);
         List<String> functionalityCodes = access.resolveFunctionalityCodes(user);
-        UserPrincipal principal = new UserPrincipal(user.getId(), user.getName(), roleCodes, functionalityCodes,
-                user.getAdministeredSideId());
+        UserPrincipal principal = new UserPrincipal(user.getId(), user.getName(), roleCodes,
+                user.getRoleIds(), functionalityCodes, user.getAdministeredSideId());
         IssuedToken issued = jwtService.create(principal);
 
         UserSession session = new UserSession();

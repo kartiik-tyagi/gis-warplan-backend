@@ -1,15 +1,17 @@
 package com.gis.warplan.service;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,10 +19,11 @@ import com.gis.warplan.domain.Side;
 import com.gis.warplan.domain.enums.EnumCatalog;
 import com.gis.warplan.domain.enums.EnumCatalog.ListDef;
 import com.gis.warplan.domain.enums.EnumCatalog.Seed;
+import com.gis.warplan.domain.enums.EnumEntities.LrvBase;
+import com.gis.warplan.domain.enums.EnumEntities.LrvType;
 import com.gis.warplan.domain.enums.EnumMutable;
-import com.gis.warplan.domain.enums.EnumSideKey;
+import com.gis.warplan.repository.RoleRepository;
 import com.gis.warplan.repository.SideRepository;
-import com.gis.warplan.web.ApiException;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -34,14 +37,21 @@ import jakarta.persistence.criteria.Root;
 public class EnumCatalogService {
 
     private static final Logger log = LogManager.getLogger(EnumCatalogService.class);
-    private static final String CODE_PATTERN = "^[A-Z][A-Z0-9_]{0,39}$";
+
+    /** Optional per-list values. Each list uses only the attributes it declares; others are ignored. */
+    public record Attrs(List<Long> allowedRoleIds, Double latitude, Double longitude) {
+
+        public static final Attrs NONE = new Attrs(null, null, null);
+    }
 
     private final EntityManager em;
     private final SideRepository sides;
+    private final RoleRepository roles;
 
-    public EnumCatalogService(EntityManager em, SideRepository sides) {
+    public EnumCatalogService(EntityManager em, SideRepository sides, RoleRepository roles) {
         this.em = em;
         this.sides = sides;
+        this.roles = roles;
     }
 
     public List<ListDef> lists() {
@@ -57,9 +67,15 @@ public class EnumCatalogService {
         return rows(list.type());
     }
 
+    /**
+     * Active choices. LRV types are limited to the caller's roles unless the caller manages enums;
+     * a type with no allowed roles is hidden from non-managers.
+     */
     @Transactional(readOnly = true)
-    public List<EnumMutable> choices(ListDef list, Long sideId) {
+    public List<EnumMutable> choices(ListDef list, Long sideId, Collection<Long> callerRoleIds, boolean manageEnums) {
         Long requiredSide = sideForRead(list, sideId);
+        boolean filterByRole = EnumCatalog.LRV_TYPE.equals(list.key()) && !manageEnums;
+        Set<Long> callerRoles = callerRoleIds == null ? Set.of() : new LinkedHashSet<>(callerRoleIds);
         List<EnumMutable> result = new ArrayList<>();
         for (EnumMutable row : rows(list.type())) {
             if (!row.isActive()) {
@@ -68,15 +84,17 @@ public class EnumCatalogService {
             if (list.sideSpecific() && !requiredSide.equals(row.getSideId())) {
                 continue;
             }
+            if (filterByRole && !roleAllowed(row, callerRoles)) {
+                continue;
+            }
             result.add(row);
         }
         return result;
     }
 
     @Transactional(readOnly = true)
-    public EnumMutable get(ListDef list, String code, Long sideId) {
-        Long requiredSide = sideForRead(list, sideId);
-        EnumMutable row = find(list, normalizeCode(code), requiredSide);
+    public EnumMutable get(ListDef list, Long id) {
+        EnumMutable row = find(list, id);
         if (row == null) {
             throw new NotFoundException("The choice was not found.");
         }
@@ -84,78 +102,41 @@ public class EnumCatalogService {
     }
 
     @Transactional
-    public EnumMutable create(ListDef list, String code, String label, Integer sortOrder, Boolean active, Long sideId) {
-        String storedCode = requireCode(code);
+    public EnumMutable create(ListDef list, String label, Boolean active, Long sideId, Attrs attrs) {
         String storedLabel = requireLabel(label);
-        int storedOrder = requireOrder(sortOrder);
         boolean storedActive = requireActive(active);
         Long storedSide = sideForWrite(list, sideId);
-        if (find(list, storedCode, storedSide) != null) {
-            throw new ConflictException("A choice with this code already exists.");
-        }
-        ensureLabelFree(list, storedLabel, storedCode, storedSide);
         EnumMutable created = blank(list);
-        created.setCode(storedCode);
+        applyAttrs(created, attrs == null ? Attrs.NONE : attrs);
+        ensureLabelFree(list, storedLabel, null, storedSide);
         if (list.sideSpecific()) {
             created.setSideId(storedSide);
         }
         created.setLabel(storedLabel);
-        created.setSortOrder(storedOrder);
         created.setActive(storedActive);
         em.persist(created);
-        log.info("enum.created list={} code={}", list.key(), storedCode);
+        log.info("enum.created list={} id={}", list.key(), created.getId());
         return created;
     }
 
-    /**
-     * {@code locatedSide} is the side the row was opened with. {@code sideId} is the side to store.
-     * They differ only when a side-specific choice moves to another country side.
-     */
+    /** A side-specific choice may move to another country side; its id stays the same. */
     @Transactional
-    public EnumMutable update(ListDef list, String pathCode, Long locatedSide, String code, String label, Integer sortOrder,
-            Boolean active, Long sideId) {
-        String storedCode = requireCode(pathCode);
-        String bodyCode = requireCode(code);
-        if (!storedCode.equals(bodyCode)) {
-            throw new ApiException("CODE_IMMUTABLE", HttpStatus.BAD_REQUEST, "The code cannot be changed.",
-                    Map.of("code", "The code cannot be changed."));
-        }
+    public EnumMutable update(ListDef list, Long id, String label, Boolean active, Long sideId, Attrs attrs) {
         String storedLabel = requireLabel(label);
-        int storedOrder = requireOrder(sortOrder);
         boolean storedActive = requireActive(active);
         Long storedSide = sideForWrite(list, sideId);
-        if (list.sideSpecific() && locatedSide == null) {
-            throw invalid(Map.of("sideId", "Choose a side."));
-        }
-        if (!list.sideSpecific() && locatedSide != null) {
-            throw invalid(Map.of("sideId", "This list does not use a side."));
-        }
-        EnumMutable existing = find(list, storedCode, list.sideSpecific() ? locatedSide : null);
+        EnumMutable existing = find(list, id);
         if (existing == null) {
             throw new NotFoundException("The choice was not found.");
         }
-        if (list.sideSpecific() && !storedSide.equals(existing.getSideId())) {
-            if (find(list, storedCode, storedSide) != null) {
-                throw new ConflictException("A choice with this code already exists.");
-            }
-            ensureLabelFree(list, storedLabel, storedCode, storedSide);
-            em.remove(existing);
-            em.flush();
-            EnumMutable moved = blank(list);
-            moved.setCode(storedCode);
-            moved.setSideId(storedSide);
-            moved.setLabel(storedLabel);
-            moved.setSortOrder(storedOrder);
-            moved.setActive(storedActive);
-            em.persist(moved);
-            log.info("enum.updated list={} code={}", list.key(), storedCode);
-            return moved;
+        applyAttrs(existing, attrs == null ? Attrs.NONE : attrs);
+        ensureLabelFree(list, storedLabel, existing.getId(), list.sideSpecific() ? storedSide : null);
+        if (list.sideSpecific()) {
+            existing.setSideId(storedSide);
         }
-        ensureLabelFree(list, storedLabel, storedCode, existing.getSideId());
         existing.setLabel(storedLabel);
-        existing.setSortOrder(storedOrder);
         existing.setActive(storedActive);
-        log.info("enum.updated list={} code={}", list.key(), storedCode);
+        log.info("enum.updated list={} id={}", list.key(), id);
         return existing;
     }
 
@@ -185,14 +166,7 @@ public class EnumCatalogService {
         return sides.findById(sideId).map(Side::getName).orElse(null);
     }
 
-    /** True when a plain-list code already exists, including an inactive row. */
-    @Transactional(readOnly = true)
-    public boolean codeExists(String listKey, String code) {
-        ListDef list = requireList(listKey);
-        return find(list, code, null) != null;
-    }
-
-    /** Inserts missing seed rows. An existing code is left as the user saved it. */
+    /** Inserts missing seed rows (matched by label). An existing row is left as the user saved it. */
     @Transactional
     public void seedMissing() {
         for (ListDef list : EnumCatalog.lists()) {
@@ -201,33 +175,86 @@ public class EnumCatalogService {
                 if (list.sideSpecific()) {
                     List<Side> matches = countrySidesNamed(seed.sideName());
                     if (matches.size() != 1) {
-                        log.warn("enum.seed.skipped list={} code={} reason={}", list.key(), seed.code(),
+                        log.warn("enum.seed.skipped list={} label={} reason={}", list.key(), seed.label(),
                                 matches.isEmpty() ? "missing_side" : "ambiguous_side");
                         continue;
                     }
                     sideId = matches.get(0).getId();
                 }
-                if (find(list, seed.code(), sideId) != null) {
+                if (labelExists(list, seed.label(), sideId)) {
                     continue;
                 }
                 EnumMutable created = blank(list);
-                created.setCode(seed.code());
                 if (list.sideSpecific()) {
                     created.setSideId(sideId);
                 }
                 created.setLabel(seed.label());
-                created.setSortOrder(seed.sortOrder());
                 created.setActive(true);
                 em.persist(created);
-                log.info("enum.seeded list={} code={}", list.key(), seed.code());
+                log.info("enum.seeded list={} label={}", list.key(), seed.label());
             }
         }
+    }
+
+    private boolean labelExists(ListDef list, String label, Long sideId) {
+        String wanted = label.trim().toLowerCase(Locale.ROOT);
+        for (EnumMutable row : rows(list.type())) {
+            if (list.sideSpecific() && !Objects.equals(sideId, row.getSideId())) {
+                continue;
+            }
+            if (wanted.equals(row.getLabel().trim().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<Side> countrySidesNamed(String name) {
         return sides.findByName(name).stream()
                 .filter(side -> SideService.KIND_COUNTRY.equals(side.getKind()))
                 .toList();
+    }
+
+    private boolean roleAllowed(EnumMutable row, Set<Long> callerRoles) {
+        if (!(row instanceof LrvType type) || type.getAllowedRoleIds() == null) {
+            return false;
+        }
+        for (Long roleId : type.getAllowedRoleIds()) {
+            if (callerRoles.contains(roleId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void applyAttrs(EnumMutable row, Attrs attrs) {
+        if (row instanceof LrvType type) {
+            type.setAllowedRoleIds(checkedRoleIds(attrs.allowedRoleIds()));
+        } else if (row instanceof LrvBase base) {
+            base.setLatitude(requireCoordinate("latitude", attrs.latitude(), 90));
+            base.setLongitude(requireCoordinate("longitude", attrs.longitude(), 180));
+        }
+    }
+
+    private List<Long> checkedRoleIds(List<Long> roleIds) {
+        Set<Long> unique = new LinkedHashSet<>(roleIds == null ? List.of() : roleIds);
+        if (unique.contains(null)) {
+            throw invalid(Map.of("allowedRoleIds", "Role ids cannot be empty."));
+        }
+        if (!unique.isEmpty() && roles.findAllById(unique).size() != unique.size()) {
+            throw invalid(Map.of("allowedRoleIds", "One or more roles were not found."));
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private double requireCoordinate(String field, Double value, int limit) {
+        if (value == null || value.isNaN() || value.isInfinite()) {
+            throw invalid(Map.of(field, "Enter a number."));
+        }
+        if (value < -limit || value > limit) {
+            throw invalid(Map.of(field, "Enter a value from -" + limit + " to " + limit + "."));
+        }
+        return value;
     }
 
     private Long sideForRead(ListDef list, Long sideId) {
@@ -263,10 +290,11 @@ public class EnumCatalogService {
         return side.getId();
     }
 
-    private void ensureLabelFree(ListDef list, String label, String code, Long sideId) {
+    /** {@code selfId} is the row being edited, or null on create. Side lists compare labels within one side. */
+    private void ensureLabelFree(ListDef list, String label, Long selfId, Long sideId) {
         String wanted = label.toLowerCase(Locale.ROOT);
         for (EnumMutable row : rows(list.type())) {
-            if (code.equals(row.getCode()) && Objects.equals(sideId, row.getSideId())) {
+            if (selfId != null && selfId.equals(row.getId())) {
                 continue;
             }
             if (list.sideSpecific() && !Objects.equals(sideId, row.getSideId())) {
@@ -278,28 +306,11 @@ public class EnumCatalogService {
         }
     }
 
-    private EnumMutable find(ListDef list, String code, Long sideId) {
-        if (code == null) {
+    private EnumMutable find(ListDef list, Long id) {
+        if (id == null) {
             return null;
         }
-        Object id = list.sideSpecific() ? new EnumSideKey(code, sideId) : code;
         return em.find(list.type(), id);
-    }
-
-    private String requireCode(String code) {
-        String stored = normalizeCode(code);
-        if (stored == null || !stored.matches(CODE_PATTERN)) {
-            throw invalid(Map.of("code", "Use letters, digits, and underscores, starting with a letter."));
-        }
-        return stored;
-    }
-
-    private String normalizeCode(String code) {
-        if (code == null) {
-            return null;
-        }
-        String trimmed = code.trim().toUpperCase(Locale.ROOT);
-        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String requireLabel(String label) {
@@ -316,13 +327,6 @@ public class EnumCatalogService {
             }
         }
         return stored;
-    }
-
-    private int requireOrder(Integer sortOrder) {
-        if (sortOrder == null || sortOrder < 0 || sortOrder > 10000) {
-            throw invalid(Map.of("sortOrder", "Enter a number from 0 to 10000."));
-        }
-        return sortOrder;
     }
 
     private boolean requireActive(Boolean active) {
@@ -344,13 +348,14 @@ public class EnumCatalogService {
         }
     }
 
+    /** Always label A to Z, ignoring case; id breaks ties. */
     @SuppressWarnings("unchecked")
     private List<EnumMutable> rows(Class<? extends EnumMutable> type) {
         CriteriaBuilder cb = em.getCriteriaBuilder();
         CriteriaQuery<EnumMutable> query = (CriteriaQuery<EnumMutable>) cb.createQuery(type);
         Root<EnumMutable> root = (Root<EnumMutable>) query.from(type);
         query.select(root);
-        query.orderBy(cb.asc(root.get("sortOrder")), cb.asc(root.get("label")), cb.asc(root.get("code")));
+        query.orderBy(cb.asc(cb.lower(root.get("label"))), cb.asc(root.get("id")));
         return em.createQuery(query).getResultList();
     }
 }

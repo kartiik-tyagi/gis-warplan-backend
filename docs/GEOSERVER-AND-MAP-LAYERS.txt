@@ -57,8 +57,21 @@ Important words (plain English)
       the workspace you choose (usually the server’s default workspace).
 
   Layer group
-      A named bundle of layers. Turning the group on can show all of them as
-      one map unit (smoother) instead of many separate switches.
+      A named bundle of layers that lives only in Warplan. GeoServer never sees
+      it. Turning the group on shows its layers; you can still switch single
+      members on and off. Each layer keeps its own tiles, so switching one
+      layer never reloads the others.
+
+  Draw order
+      Which layer is painted over which. One rule everywhere: the top of a list
+      draws on top of the map. Groups draw above ungrouped layers. Base layers
+      always draw underneath everything else. New layers and groups are placed
+      on top; move them with the up/down arrows on Map Layers.
+
+  Footprint
+      A dashed outline with an icon and a label (for example
+      "Roads · zoom 9+") that stands in for a layer while you are zoomed out
+      past its Min zoom. Clicking the icon flies in until the layer itself draws.
 
   Style / SLD
       How a layer is colored and drawn (line thickness, fill color, labels).
@@ -86,13 +99,11 @@ Your account needs the right functionality codes. An administrator assigns these
 
   MANAGE_MAP
       Everything under the Application menu → Map section:
-        Map Servers
-        Map Layers
+        Map Servers       (also holds the Home view / map settings)
+        Map Layers        (layers, groups and draw order)
         Publish Layers
         Import GeoServer
-        Layer Groups
         Styles
-        Map Settings
 
 If you do not see those menu items, ask an admin for MANAGE_MAP.
 
@@ -137,10 +148,10 @@ Step F — Save, then Test REST
   Success means Warplan can talk to GeoServer’s admin API with your credentials.
   If the test fails, fix URL/username/password before publishing or importing.
 
-Step G — Map Settings (optional but recommended)
-  Application menu → Map → Map Settings
+Step G — Home view (optional but recommended)
+  Application menu → Map → Map Servers, below the server list.
   Set the home center, zoom, CRS, default GIS server, and (if you use it)
-  elevation layer. Save Home View.
+  elevation layer. Save.
 
 
 Checklist before first publish/import
@@ -183,17 +194,26 @@ Path 3 — Manual Map Layers form (still available)
 5. Map Layers — manual catalog (add an already-published name)
 ================================================================================
 
-1. Application menu → Map → Map Layers → New Layer
-2. Choose the GIS Server.
-3. Fill:
-     Code          Unique short id inside Warplan (example: countries)
-     Label         What users see (example: Countries)
-     Group         Optional text label for older grouping; prefer Layer Groups
-                   for real groups going forward
-     WMS layers    Exact GeoServer name, example: ne:countries
+1. Application menu → Map → Map Layers → + → New layer
+2. Layer section:
+     GIS Server    Preselected with the default server
+     Code *        Unique short id inside Warplan (example: countries)
+     Label         What users see (example: Countries). Blank uses the code.
+     WMS layers *  Exact GeoServer name, example: ne:countries
      Format        Usually image/png
-     Flags         Transparent, Base layer, Visible by default, Active
-4. Save.
+     CQL filter, Attribution   Optional
+3. Display section:
+     Draw order    Higher draws on top. Leave blank to put the layer on top.
+     Opacity       0 to 1
+     Min zoom      The layer is hidden when zoomed out further than this
+     Max zoom      The layer is hidden from this zoom in. Must be higher
+                   than Min zoom.
+     Switches      Visible by default, Active, Transparent, Base layer
+                   (the same four switches, in the same order, appear on the
+                   group editor and on Import)
+4. Footprint section (optional) — see "Footprints" below.
+5. Save. Problems are highlighted on the fields before anything is saved;
+   editing a field clears its message.
 
 If the WMS name is wrong or not published on GeoServer, the map will show a
 blank/broken tile for that layer. Fix the name or publish/import the correct
@@ -201,6 +221,46 @@ layer.
 
 Deleting a layer only removes it from Warplan’s catalog. It does not delete
 the data from GeoServer.
+
+
+The Map Layers list
+-------------------
+  - Groups are listed first, then "Not in a group" (layers shown on their
+    own in Map Filters, under the groups).
+  - Top of the list draws on top of the map. Base layers always draw
+    underneath, whatever their position.
+  - The up/down arrows on a group move the whole group; the arrows on a row
+    move a layer inside its group (or among ungrouped layers). The new order
+    is saved at once and the map restacks without reloading other layers.
+    Disabled (faded) arrows mean there is nothing to swap with.
+  - Chips on a row show what is special about it: Base, Inactive,
+    Hidden (not in group), a zoom range such as "Zoom 6+", Footprint.
+  - The selection bar (Select all, count, Edit selected, Delete selected)
+    selects groups and layers together; selecting a group selects its layers.
+
+
+Footprints
+----------
+Use a footprint for detailed layers that only make sense close up. Marks sit
+where the layer has content (for example 10 disputed areas → 10 small marks),
+not as one big box.
+
+  1. Set Min zoom (for example 9). Below it the layer is not drawn.
+  2. Turn on "Show marks when zoomed out". With WMS layers filled in, places
+     are read from GeoServer automatically; "Read places from GeoServer"
+     reads them again.
+  3. Optional: "Show from zoom" — marks appear only from this zoom until Min
+     zoom. Blank means from any zoom. Must be lower than Min zoom.
+  4. Optional: pick an icon from the icon library. Without one, a small dot
+     is drawn at each place.
+
+There are no West / South / East / North fields — places come from GeoServer
+features. Dense layers are thinned so the map stays readable. Raster layers
+with no features get one mark at the layer centre.
+
+On the map, while the layer is switched on and you are zoomed out past Min
+zoom, you see a small mark at each place. Click a mark to zoom in to that
+spot. Marks disappear once the layer itself draws.
 
 
 ================================================================================
@@ -221,6 +281,8 @@ STEP 0 — Source
                  .shp, .shx, .dbf, and ideally .prj)
         .geojson / .json
         .tif / .tiff   GeoTIFF raster
+        .dt0 / .dt1 / .dt2 / .dted   DTED elevation (GeoServer needs the
+                 DTED format installed)
   - Unsupported files are rejected with a warning toast.
   - Limits (defaults; your install may change them):
         Up to 100 items per job
@@ -235,8 +297,8 @@ STEP 1 — Names
 STEP 2 — Groups
   - For each layer, type a Group code (example: terrain, infra).
   - Layers that share the same group code become one Warplan layer group
-    after a successful publish, and Warplan also creates/updates that group
-    on GeoServer.
+    after a successful publish. The group exists only in Warplan; nothing is
+    created on GeoServer for it. A new group goes on top of the draw order.
   - Leave group blank if the layer should stay ungrouped.
   - Different layers can use different groups in the same job
     (example: 15 layers → terrain, 10 → infra).
@@ -249,6 +311,21 @@ STEP 3 — Options
         Rename            Publish as name_2, name_3, …
         Overwrite         Replace/configure the existing store (use carefully)
   - Default CRS        Used when needed (example: EPSG:4326)
+  - Bounding boxes     Same idea as GeoServer’s Native and Lat/Lon boxes.
+        Skip              Do not change bounds. Use this when the layer does
+                          not need them, or GeoServer already computed them.
+        From data         Ask GeoServer to measure the file (native box and
+                          lat/lon box). Use this when the map is empty because
+                          the extent was missing.
+        From CRS bounds   Fill the area of Default CRS (EPSG:4326 or
+                          EPSG:3857). The eight numbers appear on the form
+                          so you can see them before you publish.
+        Enter values      Type native min X, min Y, max X, max Y and the
+                          lat/lon box yourself. Switching here from From CRS
+                          bounds keeps those numbers so you can change them.
+  - After a layer succeeds, the row shows the native and lat/lon numbers
+    GeoServer stored. From data cannot show numbers until GeoServer has
+    measured the file.
   - Click Dry-run.
 
 STEP 4 — Dry-run
@@ -263,7 +340,8 @@ STEP 5 — Run
   - Cancel stops items that have not started yet.
   - Retry failed re-queues only failed items.
   - When finished: "Done — open map" refreshes your session so Map Filters
-    show the new layers/groups. "Manage groups" opens Layer Groups.
+    show the new layers/groups. "Map Layers" opens the list where you can
+    adjust groups and draw order.
 
 
 Tips for a clean bulk publish
@@ -293,9 +371,9 @@ that GeoServer can reach (not necessarily the same database as Warplan).
 
 Warplan creates/reuses the PostGIS datastore on GeoServer, then publishes each
 table as a layer and registers it in the catalog. Group assignment from the
-Files tab’s items is limited here; after publish you can organize in Layer
-Groups, or use Import/group tools. Prefer the Files wizard’s group step when
-you need many group assignments in one go.
+Files tab’s items is limited here; after publish you can organize groups on
+Map Layers. Prefer the Files wizard’s group step when you need many group
+assignments in one go.
 
 
 ================================================================================
@@ -321,7 +399,7 @@ Item status
   PUBLISHING   Creating the layer on GeoServer
   SYNCING      Writing into Warplan’s catalog / groups
   SUCCEEDED    Done
-  FAILED       See error message on the row
+  FAILED       The row shows why it failed and what to change
   SKIPPED      Policy said skip (usually already exists)
   CANCELLED    Job was cancelled before this item finished
 
@@ -338,18 +416,23 @@ Open: Application menu → Map → Import GeoServer → Layers tab
 
 Use when layers already exist on GeoServer.
 
-1. Choose GIS server → Refresh (loads what GeoServer has).
-2. Rows marked "(already in app)" are already in Warplan. You can still select
+1. Choose GIS server → Refresh (loads what GeoServer has). Search filters
+   the list.
+2. Rows with an "In app" chip are already in Warplan. You can still select
    them if you want to assign them into a group.
-3. Check the layers you want (one or many).
-4. For EACH selected layer, use the Group field on the right:
-     - Leave empty     → no group (ungrouped)
-     - Pick from list  → existing Warplan group
-     - Type a new name → creates that group (or reuses one with the same name)
-5. Optional bulk helper at the top:
-     "Assign all selected to" → choose/type a group → Apply to selected
-     Then you can still change individual rows if some should differ.
-6. Click Import selected.
+3. Click a row (or its checkbox) to select it. The selection bar works like
+   the one on Map Layers: Select all, count, Edit selected, Clear selection.
+4. A selected row opens its options underneath:
+     Add to group  - Leave empty     → no group (ungrouped)
+                   - Pick from list  → existing Warplan group
+                   - Type a new name → creates that group (or reuses one
+                                       with the same name)
+     Switches      Visible by default, Active, Transparent are on by
+                   default; Base layer is off.
+5. Optional: Edit selected changes the group and switches of every selected
+   row at once ("No change" leaves a setting as it is). You can still change
+   single rows afterwards.
+6. Click Import selected. New layers are placed on top of the draw order.
 
 Rules about group names
   - Same name (ignoring capital letters) reuses the existing group.
@@ -359,8 +442,7 @@ Rules about group names
 What import does NOT do
   - It does not upload files.
   - It does not delete anything from GeoServer.
-  - For layer-group import (next section), it does not rewrite the GeoServer
-    group definition (avoids GeoServer update bugs).
+  - It does not create or change anything on GeoServer.
 
 
 ================================================================================
@@ -376,37 +458,40 @@ Use when GeoServer already has a layer group (bundle) you want in Warplan.
 3. Import selected.
 
 Warplan will:
-  - Read the group’s member layers from GeoServer
+  - Read the group’s member layers from GeoServer (nested groups are
+    flattened into their real layers)
   - Create any missing member layers in the Warplan catalog
-  - Create a Warplan layer group pointing at that GeoServer group name
-  - NOT push a rewrite back to GeoServer (safe for groups that already exist)
+  - Create a Warplan layer group with those members, in GeoServer’s order
+  - Change nothing on GeoServer
 
-If the group is already in Warplan, it is skipped.
+From then on the group is a normal Warplan group: edit it on Map Layers.
+If the group is already in Warplan, its members are refreshed (the result
+message says "refreshed").
 
 
 ================================================================================
-11. Layer Groups — manage bundles
+11. Layer groups — manage bundles (on Map Layers)
 ================================================================================
 
-Open: Application menu → Map → Layer Groups
+Open: Application menu → Map → Map Layers. Groups are the cards at the top.
+Groups live only in Warplan; nothing is created on GeoServer for them.
 
 Here you can:
-  - Create a new group (code, label, members, optional GeoServer name)
-  - Edit members (check which Warplan layers belong)
-  - Sync to GeoServer (creates/updates the GeoServer layer group for groups
-    you manage from Warplan)
-  - Delete the Warplan group (does not automatically delete GeoServer data)
+  - Create a group: + → New group. Label is required; Code is filled in from
+    the label. The four switches start the same as for a new layer
+    (Visible by default, Active, Transparent on; Base layer off).
+  - Edit a group: the pencil on its card. Add layers with the search box,
+    reorder members with the arrows (top draws on top), remove a member with
+    the X. A layer belongs to at most one group.
+  - Move a whole group up or down with the arrows on its card.
+  - Delete groups: select them (empty groups too) and use Delete selected,
+    or Delete inside the editor. Deleting a group never deletes its layers;
+    they move to "Not in a group". Deleting from Warplan never touches
+    GeoServer data.
 
-When creating:
+Rules:
   - Code must be unique.
   - Label must be unique per GIS server (no duplicate names).
-  - "Sync to GeoServer on save" — turn on when Warplan should create/update
-    the group on GeoServer. Turn off if you only want a Warplan-side folder.
-
-Sync tip
-  Prefer Sync for groups you built in Warplan from published layers.
-  For groups you imported from GeoServer, you usually do not need to Sync
-  them back unless you changed membership on purpose.
 
 
 ================================================================================
@@ -422,8 +507,7 @@ Open: Application menu → Map → Styles
 
 The style is stored on GeoServer and listed in Warplan. Assigning styles in
 bulk during publish is available via the style name field on publish items
-when used; otherwise bind styles in GeoServer or extend assignments from
-Layer Groups (member style field when editing groups).
+when used; otherwise bind styles to layers in GeoServer.
 
 If you do not know SLD, ask a GIS colleague for a ready SLD, or publish first
 with GeoServer’s default style and improve styling later.
@@ -441,9 +525,12 @@ What you see
   - Click the chevron to expand/collapse (this does NOT turn the map on/off).
   - Use the checkbox or switch to show/hide.
 
+Order
+  - Same order as Map Layers: groups first, then ungrouped layers; the top
+    of the list draws on top. Base layers always draw underneath.
+
 Whole group
-  - Turning a group ON uses one map request for the whole GeoServer layer
-    group when possible (smoother).
+  - Turning a group ON shows all of its members.
   - Turning a group OFF hides all of its content.
 
 Selected layers inside a group
@@ -451,22 +538,28 @@ Selected layers inside a group
   - Turn individual members on/off.
   - If only some members are on, the group checkbox looks mixed
     (indeterminate).
-  - Mixed selection may use separate map requests per layer.
 
-Active WMS budget
-  - The panel shows something like: Active WMS 4/12
-  - Too many individual layers at once can slow the browser.
-  - If you hit the limit, Warplan warns you to use the whole group instead
-    of many single layers.
+Only what you touch changes
+  - Every layer has its own tiles. Switching a layer or group, or changing a
+    layer's zoom range or footprint, redraws only that layer; the rest of
+    the map stays as it is.
+
+Zoom range and footprints
+  - A layer with Min/Max zoom only draws inside that range.
+  - If it has a footprint, zooming out past Min zoom shows the dashed area
+    and icon instead (see "Footprints" in section 5).
 
 Opacity
-  - When a layer/group is visible and opacity is enabled, a slider appears.
+  - When a layer or group is visible, a slider appears on the same row.
   - Drag to fade the layer.
 
 Show all / Hide all
-  - Affects visibility masters; it does not force every section open.
+  - One button. If anything is on, it hides all. If everything is off, it
+    shows all.
 
 Expand all / Collapse all
+  - One button. It expands every group, or collapses them when they are
+    already open.
   - Only changes the open/closed UI state.
 
 
@@ -477,6 +570,7 @@ Expand all / Collapse all
   Shapefile ZIP     .zip containing a shapefile set
   GeoJSON           .geojson or .json
   GeoTIFF           .tif or .tiff
+  DTED              .dt0, .dt1, .dt2 or .dted
   PostGIS table     via PostGIS tab (database connection)
 
 Not in this version (examples): GeoPackage, ImageMosaic, arbitrary CAD.
@@ -531,14 +625,17 @@ Publish / files
       Overwrite policy was Skip. Change policy to Rename or Overwrite if you
       truly want a new/replaced layer, then retry or re-publish.
 
-  Item FAILED with AUTH
-      GeoServer rejected credentials mid-job. Fix Map Server password, then
-      Retry failed.
-
-  Item FAILED with other ERROR text from GeoServer
-      Read the message. Common causes: corrupt shapefile zip, missing .shp/.shx,
-      bad GeoTIFF, table without geometry, workspace problems.
-      Fix the source data, then Retry failed or start a new job for that item.
+  Item FAILED
+      The row states the reason and the next step. Typical cases:
+      - Login rejected: fix the REST password on Map Servers, Test REST, Retry failed.
+      - Cannot reach GeoServer: start GeoServer, or fix the REST URL.
+      - Cannot read the file: a shapefile zip needs .shp, .shx, and .dbf together.
+      - No projection: add a .prj, or set Default CRS and Bounding boxes to From CRS bounds.
+      - Bounding box failed: choose Skip when this layer does not need bounds,
+        or From CRS bounds when Default CRS is EPSG:4326 or EPSG:3857.
+      - Name already exists: set Overwrite policy to Rename or Overwrite.
+      - DTED refused: install the DTED format on GeoServer, or publish a GeoTIFF.
+      Then click Retry failed.
 
 
 Import / groups
@@ -550,11 +647,29 @@ Import / groups
       Choose a different name, or select the existing group in the dropdown
       instead of typing a duplicate.
 
-  Import layer group used to fail with:
-  "Unable to move workspaces/…/layergroups/….xml to …"
-      That was GeoServer rejecting a rewrite of an existing group. Current
-      Warplan import no longer rewrites existing GeoServer groups; it only
-      registers them. Update/restart the API if you still see this on import.
+  "The request conflicts with existing data" when saving a group
+      Older versions showed this because group edits were pushed to
+      GeoServer. Groups are now Warplan-only; if you still see it, another
+      group already uses that code or label.
+
+
+Map Layers form
+---------------
+  "Must be higher than Min zoom (N)."  (on Max zoom)
+      Max zoom is where the layer stops drawing; it must be above Min zoom.
+      Leave either blank for no limit.
+
+  "Set Min zoom. The footprint shows below it."
+      Marks stand in for the layer while zoomed out past Min zoom, so Min
+      zoom is needed.
+
+  "Read places from GeoServer, or turn the footprint off."
+      Turn the footprint on, then click "Read places from GeoServer" so
+      marks can be placed where the layer has content.
+
+  "Must be lower than Min zoom (N)."  (on Show from zoom)
+      Marks show from this zoom until Min zoom. Leave blank to show them at
+      any zoom out.
 
   "Remove or reassign map layers before deleting this GIS server."
       Delete or move layers (and layer groups) first.
@@ -565,14 +680,13 @@ Import / groups
 
 Map Filters / map display
 -------------------------
-  "Too many single layers on the map (max 12)…"
-      Turn the whole group on, or turn some members off. This protects the
-      browser from freezing.
-
   Layer switch is on but map looks empty
       - Wrong WMS name
       - Layer not actually published on GeoServer
-      - Zoomed outside the layer’s useful extent
+      - Zoomed outside the layer’s Min/Max zoom (a footprint, if set, shows
+        where it is)
+      - Another layer above it is opaque — move it up on Map Layers, or turn
+        Transparent on for the one above
       - Layer is transparent on top of nothing (try a base layer)
       - GeoServer or network issue (check browser network tools if you can)
 
@@ -586,7 +700,7 @@ General application messages
 ----------------------------
   "The map catalog is not available…"
       No layers/groups and/or no view defaults. An admin must configure Map
-      Servers, at least one layer or group, and Map Settings.
+      Servers, at least one layer or group, and the Home view.
 
   "The map catalog has no layers…"
       Same idea — add layers via Import, Publish, or Map Layers.
@@ -635,7 +749,8 @@ E. Something failed in a big job
     returned to the browser after save.
   - The browser loads map tiles directly from the WMS URL. That URL must be
     reachable from users’ machines (not only from the API server).
-  - Keep Active WMS count reasonable for a smooth map.
+  - Each visible layer requests its own tiles. Many layers on at once means
+    more requests; turn off what you do not need for a smooth map.
 
 
 ================================================================================
@@ -643,13 +758,12 @@ E. Something failed in a big job
 ================================================================================
 
   Application menu → Map
-    Map Servers       Connect to GeoServer (WMS + REST + password)
-    Map Layers        Manual catalog entries (type WMS names)
+    Map Servers       Connect to GeoServer (WMS + REST + password), plus the
+                      Home view: center, zoom, CRS, elevation, default server
+    Map Layers        Layers and groups, draw order, zoom ranges, footprints
     Publish Layers    Create layers from files / PostGIS (bulk jobs)
     Import GeoServer  Register existing layers / layer groups (+ assign groups)
-    Layer Groups      Create/edit/sync Warplan groups
     Styles            Upload SLD styles
-    Map Settings      Home view, CRS, elevation, default server
 
   Map tools (while looking at the map)
     Map Filters       Turn groups/layers on/off, opacity, expand/collapse
@@ -663,7 +777,7 @@ E. Something failed in a big job
   2. Confirm GeoServer is running (ask IT if needed).
   3. Create/edit Map Server with WMS URL, REST URL, workspace, username,
      password → Save → Test REST until it succeeds.
-  4. Set Map Settings home view.
+  4. Set the Home view (Map Servers page).
   5. If sample layers already exist on GeoServer:
        Import GeoServer → import a few layers into a group → open Map Filters.
      If you have files instead:

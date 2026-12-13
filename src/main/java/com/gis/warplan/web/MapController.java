@@ -59,7 +59,7 @@ public class MapController {
     @GetMapping("/config")
     public MapConfigResponse config() {
         access.requirePrincipal();
-        return MapConfigResponse.of(catalog.config());
+        return MapConfigResponse.of(catalog.config(), catalog);
     }
 
     @GetMapping("/servers")
@@ -101,38 +101,55 @@ public class MapController {
     @GetMapping("/layers")
     public List<MapLayerResponse> listLayers() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
-        return catalog.listLayers().stream().map(MapLayerResponse::of).toList();
+        return catalog.listLayers().stream().map(this::layerResponse).toList();
     }
 
     @PostMapping("/layers")
     public ResponseEntity<MapLayerResponse> createLayer(@Valid @RequestBody MapLayerRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        validateFootprint(request);
         MapLayer layer = catalog.createLayer(request.gisServerId(), request.code(), request.label(),
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
                 request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
         layer = catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
-                request.footprintMaxZoom(), request.footprintIcon(), request.west(), request.south(), request.east(),
-                request.north());
-        return ResponseEntity.status(HttpStatus.CREATED).body(MapLayerResponse.of(layer));
+                request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints());
+        return ResponseEntity.status(HttpStatus.CREATED).body(layerResponse(layer));
     }
 
     @PutMapping("/layers/{id}")
     public MapLayerResponse updateLayer(@PathVariable Long id, @Valid @RequestBody MapLayerRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        validateFootprint(request);
         MapLayer layer = catalog.updateLayer(id, request.gisServerId(), request.code(), request.label(),
                 request.groupName(), request.wmsLayers(), request.format(), request.transparent(), request.baseLayer(),
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
                 request.maxZoom(), request.cqlFilter(), request.attribution(), request.active());
-        return MapLayerResponse.of(catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
-                request.footprintMaxZoom(), request.footprintIcon(), request.west(), request.south(), request.east(),
-                request.north()));
+        return layerResponse(catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
+                request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints()));
+    }
+
+    private MapLayerResponse layerResponse(MapLayer layer) {
+        return MapLayerResponse.of(layer, catalog.readPoints(layer));
+    }
+
+    private void validateFootprint(MapLayerRequest request) {
+        catalog.validateFootprint(request.footprintEnabled(), request.minZoom(), request.footprintMinZoom(),
+                request.footprintPoints());
     }
 
     @DeleteMapping("/layers/{id}")
     public ResponseEntity<Void> deleteLayer(@PathVariable Long id) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         catalog.deleteLayer(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Lists are top-first: the first id draws on top. */
+    @PostMapping("/draw-order")
+    public ResponseEntity<Void> saveDrawOrder(@RequestBody DrawOrderRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        catalog.saveDrawOrder(request.groupIds(), request.layerIds());
         return ResponseEntity.noContent().build();
     }
 
@@ -212,10 +229,7 @@ public class MapController {
             Integer footprintMinZoom,
             Integer footprintMaxZoom,
             @Size(max = 255) String footprintIcon,
-            Double west,
-            Double south,
-            Double east,
-            Double north) {
+            List<Map<String, Double>> footprintPoints) {
     }
 
     public record MapViewDefaultsRequest(
@@ -238,13 +252,13 @@ public class MapController {
     public record GroupMemberResponse(Long id, String code, String label, String wmsLayers, int sortOrder,
             String styleName, boolean defaultVisible, BigDecimal defaultOpacity, boolean transparent, boolean baseLayer,
             Integer minZoom, Integer maxZoom, boolean footprintEnabled, Integer footprintMinZoom,
-            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north) {
+            Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints) {
         static GroupMemberResponse of(MapCatalogService.GroupMemberConfig member) {
             return new GroupMemberResponse(member.id(), member.code(), member.label(), member.wmsLayers(),
                     member.sortOrder(), member.styleName(), member.defaultVisible(), member.defaultOpacity(),
                     member.transparent(), member.baseLayer(), member.minZoom(), member.maxZoom(),
                     member.footprintEnabled(), member.footprintMinZoom(), member.footprintMaxZoom(),
-                    member.footprintIcon(), member.west(), member.south(), member.east(), member.north());
+                    member.footprintIcon(), member.footprintPoints() == null ? List.of() : member.footprintPoints());
         }
     }
 
@@ -259,10 +273,11 @@ public class MapController {
 
     public record MapConfigResponse(GisServerPublic server, List<MapLayerResponse> layers, MapViewDefaultsResponse view,
             List<GroupResponse> groups) {
-        static MapConfigResponse of(MapConfigSnapshot snapshot) {
+        static MapConfigResponse of(MapConfigSnapshot snapshot, MapCatalogService catalog) {
             return new MapConfigResponse(
                     snapshot.server() == null ? null : GisServerPublic.of(snapshot.server()),
-                    snapshot.layers().stream().map(MapLayerResponse::of).toList(),
+                    snapshot.layers().stream().map((layer) -> MapLayerResponse.of(layer, catalog.readPoints(layer)))
+                            .toList(),
                     snapshot.view() == null ? null : MapViewDefaultsResponse.of(snapshot.view()),
                     snapshot.groups() == null ? List.of()
                             : snapshot.groups().stream().map(GroupResponse::of).toList());
@@ -292,20 +307,23 @@ public class MapController {
             String wmsLayers, String format, boolean transparent, boolean baseLayer, int sortOrder,
             boolean defaultVisible, BigDecimal defaultOpacity, Integer minZoom, Integer maxZoom, String cqlFilter,
             String attribution, boolean active, boolean footprintEnabled, Integer footprintMinZoom,
-            Integer footprintMaxZoom, String footprintIcon, Double west, Double south, Double east, Double north,
+            Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints,
             Instant createdAt, Instant updatedAt) {
-        static MapLayerResponse of(MapLayer layer) {
+        static MapLayerResponse of(MapLayer layer, List<Map<String, Double>> footprintPoints) {
             return new MapLayerResponse(layer.getId(), layer.getGisServerId(), layer.getCode(), layer.getLabel(),
                     layer.getGroupName(), layer.getWmsLayers(), layer.getFormat(), layer.isTransparent(),
                     layer.isBaseLayer(), layer.getSortOrder(), layer.isDefaultVisible(), layer.getDefaultOpacity(),
                     layer.getMinZoom(), layer.getMaxZoom(), layer.getCqlFilter(), layer.getAttribution(),
                     layer.isActive(), layer.isFootprintEnabled(), layer.getFootprintMinZoom(),
-                    layer.getFootprintMaxZoom(), layer.getFootprintIcon(), layer.getWest(), layer.getSouth(),
-                    layer.getEast(), layer.getNorth(), layer.getCreatedAt(), layer.getUpdatedAt());
+                    layer.getFootprintMaxZoom(), layer.getFootprintIcon(),
+                    footprintPoints == null ? List.of() : footprintPoints, layer.getCreatedAt(), layer.getUpdatedAt());
         }
     }
 
     public record BulkLayerIdsRequest(@NotEmpty List<Long> ids) {
+    }
+
+    public record DrawOrderRequest(List<Long> groupIds, List<Long> layerIds) {
     }
 
     public record PlaceInGroupRequest(@NotEmpty List<Long> ids, @NotBlank @Size(max = 120) String groupName,

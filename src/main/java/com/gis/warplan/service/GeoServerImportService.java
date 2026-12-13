@@ -95,17 +95,89 @@ public class GeoServerImportService {
 
     @Transactional(readOnly = true)
     public Map<String, Double> extent(Long gisServerId, String wmsLayers) {
+        Map<String, Object> preview = footprintPlaces(gisServerId, wmsLayers);
+        Map<String, Double> result = new LinkedHashMap<>();
+        result.put("west", (Double) preview.get("west"));
+        result.put("south", (Double) preview.get("south"));
+        result.put("east", (Double) preview.get("east"));
+        result.put("north", (Double) preview.get("north"));
+        return result;
+    }
+
+    /**
+     * Overall extent plus one mark per feature place (or a single centre when the layer has no WFS
+     * features, e.g. a raster). Used when enabling a footprint so marks sit where the layer has content.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> footprintPlaces(Long gisServerId, String wmsLayers) {
         if (wmsLayers == null || wmsLayers.isBlank()) {
             throw new BadRequestException("WMS layers name is required.");
         }
         GisServer server = catalog.getServer(gisServerId);
-        double[] box = client.latLonBounds(connections.connectionFor(server), wmsLayers.trim());
-        Map<String, Double> result = new LinkedHashMap<>();
+        Connection connection = connections.connectionFor(server);
+        String name = wmsLayers.trim();
+        // First WMS name when several are comma-separated.
+        String typeName = name.contains(",") ? name.substring(0, name.indexOf(',')).trim() : name;
+        double[] box = client.latLonBounds(connection, typeName);
+        List<GeoServerRestClient.FeaturePlace> sampled = client.featurePlaces(connection, wfsUrl(server), typeName, 500,
+                80);
+        List<Map<String, Double>> points = new ArrayList<>();
+        if (sampled.isEmpty()) {
+            Map<String, Double> centre = new LinkedHashMap<>();
+            centre.put("lon", (box[0] + box[2]) / 2.0);
+            centre.put("lat", (box[1] + box[3]) / 2.0);
+            centre.put("west", box[0]);
+            centre.put("south", box[1]);
+            centre.put("east", box[2]);
+            centre.put("north", box[3]);
+            points.add(centre);
+        } else {
+            double west = sampled.get(0).west();
+            double south = sampled.get(0).south();
+            double east = sampled.get(0).east();
+            double north = sampled.get(0).north();
+            for (GeoServerRestClient.FeaturePlace place : sampled) {
+                Map<String, Double> row = new LinkedHashMap<>();
+                row.put("lon", place.lon());
+                row.put("lat", place.lat());
+                row.put("west", place.west());
+                row.put("south", place.south());
+                row.put("east", place.east());
+                row.put("north", place.north());
+                points.add(row);
+                west = Math.min(west, place.west());
+                south = Math.min(south, place.south());
+                east = Math.max(east, place.east());
+                north = Math.max(north, place.north());
+            }
+            box = new double[] { west, south, east, north };
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
         result.put("west", box[0]);
         result.put("south", box[1]);
         result.put("east", box[2]);
         result.put("north", box[3]);
+        result.put("points", points);
         return result;
+    }
+
+    private static String wfsUrl(GisServer server) {
+        if (server.getWfsUrl() != null && !server.getWfsUrl().isBlank()) {
+            return server.getWfsUrl().trim();
+        }
+        String wms = server.getWmsUrl() == null ? "" : server.getWmsUrl().trim();
+        if (wms.isBlank()) {
+            return "";
+        }
+        String lower = wms.toLowerCase(Locale.ROOT);
+        int at = lower.lastIndexOf("/wms");
+        if (at >= 0) {
+            return wms.substring(0, at) + "/wfs" + wms.substring(at + 4);
+        }
+        if (lower.endsWith("/")) {
+            return wms + "wfs";
+        }
+        return wms + "/wfs";
     }
 
     @Transactional(readOnly = true)
@@ -159,11 +231,11 @@ public class GeoServerImportService {
                 String label = blank(request.label(), shortName(wms));
                 boolean transparent = request.transparent() == null || request.transparent();
                 boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
-                boolean defaultVisible = Boolean.TRUE.equals(request.defaultVisible());
+                boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
                 boolean active = request.active() == null || request.active();
                 // groupName is unused — grouping is MapLayerGroup membership only.
                 layer = catalog.createLayer(gisServerId, uniqueCode(code), label, null, wms,
-                        "image/png", transparent, baseLayer, 100, defaultVisible, BigDecimal.ONE, null, null, null,
+                        "image/png", transparent, baseLayer, null, defaultVisible, BigDecimal.ONE, null, null, null,
                         null, active);
                 imported++;
             }
@@ -176,7 +248,15 @@ public class GeoServerImportService {
         int grouped = 0;
         List<String> warnings = new ArrayList<>();
         for (Map.Entry<String, List<Long>> entry : byGroup.entrySet()) {
+            boolean visible = requests.stream().anyMatch(request -> request != null && request.groupCode() != null
+                    && entry.getKey().equalsIgnoreCase(request.groupCode().trim())
+                    && (request.defaultVisible() == null || request.defaultVisible()));
+            var existingGroup = groups.resolveExisting(gisServerId, entry.getKey(), entry.getKey());
             String note = groups.assignLayers(gisServerId, entry.getKey(), entry.getValue(), syncGroupsToGeoServer);
+            if (existingGroup.isEmpty() && visible) {
+                groups.resolveExisting(gisServerId, entry.getKey(), entry.getKey())
+                        .ifPresent(group -> groups.applyImportDefaults(group.getId(), null, null, true, null));
+            }
             if (note != null && !note.isBlank()) {
                 warnings.add(note);
             }
@@ -213,16 +293,13 @@ public class GeoServerImportService {
             String codeHint = blank(request.code(), codeFrom(shortName));
             boolean transparent = request.transparent() == null || request.transparent();
             boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
-            boolean defaultVisible = Boolean.TRUE.equals(request.defaultVisible());
+            boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
             boolean active = request.active() == null || request.active();
             List<Long> memberIds = hydrateGroupMembers(server, connection, gisServerId, shortName, preferredLabel,
                     transparent, defaultVisible, active);
-            String qualified = gsName.contains(":") ? gsName
-                    : (server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank() ? shortName
-                            : server.getWorkspaceDefault() + ":" + shortName);
             var existing = groups.resolveExisting(gisServerId, codeHint, preferredLabel);
-            // Catalog-only: the layer group already lives on GeoServer; do not PUT it back.
-            MapLayerGroup group = groups.upsertFromPublish(gisServerId, codeHint, preferredLabel, qualified, memberIds,
+            // Copy the GeoServer group's members into a Warplan group. Do not create or update a GeoServer group.
+            MapLayerGroup group = groups.upsertFromPublish(gisServerId, codeHint, preferredLabel, null, memberIds,
                     false);
             groups.applyImportDefaults(group.getId(), transparent, active, defaultVisible, baseLayer);
             if (existing.isPresent()) {
@@ -234,39 +311,7 @@ public class GeoServerImportService {
         }
         audit.record("IMPORT", "MapLayerGroup", null,
                 "Imported " + imported + " layer groups (" + refreshed + " refreshed)", Map.of());
-        return Map.of("imported", imported, "skipped", refreshed, "groupIds", ids);
-    }
-
-    /**
-     * Pull GeoServer publishables into {@code map_layer} + group membership. Used by import and repair.
-     */
-    @Transactional
-    public int repairEmptyGroupMembers() {
-        int repaired = 0;
-        for (MapLayerGroup group : groups.list()) {
-            if (groups.membersOf(group.getId()).isEmpty()) {
-                hydrateExistingGroup(group);
-                repaired++;
-            }
-        }
-        return repaired;
-    }
-
-    @Transactional
-    public MapLayerGroup hydrateExistingGroup(MapLayerGroup group) {
-        GisServer server = catalog.getServer(group.getGisServerId());
-        Connection connection = connections.connectionFor(server);
-        String gsName = group.getGsLayerGroupName() == null || group.getGsLayerGroupName().isBlank()
-                ? group.getCode()
-                : group.getGsLayerGroupName();
-        String shortName = gsName.contains(":") ? gsName.substring(gsName.indexOf(':') + 1) : gsName;
-        List<Long> memberIds = hydrateGroupMembers(server, connection, group.getGisServerId(), shortName,
-                group.getLabel(), group.isTransparent(), group.isDefaultVisible(), group.isActive());
-        String qualified = gsName.contains(":") ? gsName
-                : (server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank() ? shortName
-                        : server.getWorkspaceDefault() + ":" + shortName);
-        return groups.upsertFromPublish(group.getGisServerId(), group.getCode(), group.getLabel(), qualified, memberIds,
-                false);
+        return Map.of("imported", imported, "refreshed", refreshed, "groupIds", ids);
     }
 
     private List<Long> hydrateGroupMembers(GisServer server, Connection connection, Long gisServerId, String shortName,
@@ -279,7 +324,7 @@ public class GeoServerImportService {
             String wms = qualify(server, shortName);
             MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
                     gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent,
-                    false, 10, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
+                    false, null, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
             memberIds.add(layer.getId());
         }
         return memberIds;
@@ -287,7 +332,7 @@ public class GeoServerImportService {
 
     /**
      * Flatten GeoServer publishables into catalog layers. Nested {@code layerGroup} entries are expanded
-     * so Map Filters can list real leaf layers; the parent group still keeps its group WMS name for 1-tile draw.
+     * so Map Filters can list real leaf layers.
      */
     private void collectLeafMembers(GisServer server, Connection connection, Long gisServerId, String shortName,
             String preferredLabel, boolean transparent, boolean defaultVisible, boolean active, List<Long> memberIds,
@@ -341,10 +386,9 @@ public class GeoServerImportService {
             return;
         }
         String wms = qualify(server, memberName);
-        int memberOrder = (memberIds.size() + 1) * 10;
         MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
                 gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent, false,
-                memberOrder, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
+                null, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
         if (!layer.isActive()) {
             layer.setActive(true);
             layers.save(layer);

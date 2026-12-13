@@ -301,7 +301,7 @@ public class PublishJobWorker {
                 existing.getCqlFilter(), existing.getAttribution(), true)).orElseGet(() -> {
                     String code = item.getTargetLayerName().toLowerCase().replaceAll("[^a-z0-9_\\-]+", "-");
                     return catalog.createLayer(job.getGisServerId(), uniqueCode(code), label, item.getGroupCode(),
-                            qualified, "image/png", true, false, 100 + item.getSortOrder(), false, BigDecimal.ONE, null,
+                            qualified, "image/png", true, false, null, false, BigDecimal.ONE, null,
                             null, null, null, true);
                 });
     }
@@ -347,17 +347,7 @@ public class PublishJobWorker {
         if (layerIds.isEmpty()) {
             return;
         }
-        boolean sync = job.isSyncGroups();
-        String gsName = sync ? job.getWorkspace() + ":" + item.getGroupCode() : null;
-        var saved = groups.upsertFromPublish(job.getGisServerId(), item.getGroupCode(), item.getGroupCode(), gsName,
-                layerIds, false);
-        if (sync) {
-            String note = groups.createOnGeoServerIfFree(saved.getId());
-            if (note != null && !note.isBlank()) {
-                job.setMessage(note);
-                jobs.save(job);
-            }
-        }
+        groups.upsertFromPublish(job.getGisServerId(), item.getGroupCode(), item.getGroupCode(), null, layerIds, false);
     }
 
     @Transactional

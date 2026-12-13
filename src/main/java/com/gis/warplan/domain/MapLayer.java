@@ -78,6 +78,14 @@ public class MapLayer {
     @Column(length = 255)
     private String footprintIcon;
 
+    /**
+     * JSON array of places where the layer has content, e.g.
+     * [{"lon":77.1,"lat":28.6,"west":77.0,"south":28.5,"east":77.2,"north":28.7}, ...].
+     * Each place becomes a small mark when zoomed out past Min zoom.
+     */
+    @Column(columnDefinition = "text")
+    private String footprintPoints;
+
     @Column(nullable = false)
     private boolean active = true;
 
