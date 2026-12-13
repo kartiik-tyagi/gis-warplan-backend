@@ -45,4 +45,4 @@ Do not invent substitute fields (`description` / `configJson` / `status` on scen
 
 ## DB note
 
-Hibernate `ddl-auto: update` does not rename or drop columns. After a lock-breaking change, drop and recreate database `gis_warplan` once, then restart so seed rebuilds. The enum catalog redesign (id primary keys, no code or sort_order, side-specific lrv-type/land-arm-type/new lists) requires this: the enum_* tables and the `role.lrv_type_codes` column must be recreated.
+Hibernate `ddl-auto: update` does not rename or drop columns. After a lock-breaking change, drop and recreate database `gis_warplan` once, then restart so seed rebuilds. The enum catalog redesign (id primary keys, no code or sort_order, side-specific lrv-type/land-arm-type/new lists) requires this: the enum_* tables and the `role.lrv_type_codes` column must be recreated. On startup, `EnumCatalogSchemaRepairRunner` detects enum_* tables that still have a `code` column, drops them, recreates the id-based tables, and drops `role.lrv_type_codes` when present.

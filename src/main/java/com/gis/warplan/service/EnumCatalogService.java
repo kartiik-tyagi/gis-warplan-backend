@@ -229,11 +229,21 @@ public class EnumCatalogService {
 
     private void applyAttrs(EnumMutable row, Attrs attrs) {
         if (row instanceof LrvType type) {
-            type.setAllowedRoleIds(checkedRoleIds(attrs.allowedRoleIds()));
+            // Null (omitted) = every role, so inline "Add…" from a dropdown is usable immediately.
+            // An explicit empty list still means no role may use the type.
+            if (attrs.allowedRoleIds() == null) {
+                type.setAllowedRoleIds(allRoleIds());
+            } else {
+                type.setAllowedRoleIds(checkedRoleIds(attrs.allowedRoleIds()));
+            }
         } else if (row instanceof LrvBase base) {
             base.setLatitude(requireCoordinate("latitude", attrs.latitude(), 90));
             base.setLongitude(requireCoordinate("longitude", attrs.longitude(), 180));
         }
+    }
+
+    private List<Long> allRoleIds() {
+        return roles.findAll().stream().map(role -> role.getId()).filter(Objects::nonNull).toList();
     }
 
     private List<Long> checkedRoleIds(List<Long> roleIds) {

@@ -185,7 +185,8 @@ class EnumCatalogTest {
         enums.seedMissing();
         ResponseEntity<Object> kept = call(token, HttpMethod.GET, "/api/v1/enums/lrv-type/" + id, null);
         assertThat(kept.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(((List) ((Map) kept.getBody()).get("allowedRoleIds"))).isEmpty();
+        // Omitting allowedRoleIds grants every role so dropdown-created types are usable.
+        assertThat(((List) ((Map) kept.getBody()).get("allowedRoleIds"))).isNotEmpty();
         ResponseEntity<List> dayNight = callList(token, "/api/v1/enums/day-night");
         assertThat(((List<Map>) dayNight.getBody()).stream().noneMatch(row -> "Night".equals(row.get("label")))).isTrue();
     }
@@ -212,8 +213,8 @@ class EnumCatalogTest {
                 Map.of("label", hiddenLabel, "active", true, "sideId", side.getId(), "allowedRoleIds", List.of(hiddenRole)))
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(call(admin, HttpMethod.POST, "/api/v1/enums/lrv-type",
-                Map.of("label", noneLabel, "active", true, "sideId", side.getId())).getStatusCode())
-                .isEqualTo(HttpStatus.CREATED);
+                Map.of("label", noneLabel, "active", true, "sideId", side.getId(), "allowedRoleIds", List.of()))
+                .getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         ResponseEntity<Object> unknownRole = call(admin, HttpMethod.POST, "/api/v1/enums/lrv-type",
                 Map.of("label", "Bad-" + unique(), "active", true, "sideId", side.getId(),
