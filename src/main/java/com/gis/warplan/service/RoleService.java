@@ -29,7 +29,7 @@ public class RoleService {
     private static final Logger log = LogManager.getLogger(RoleService.class);
 
     private static final Set<String> BUILT_IN = Set.of(RoleCodes.ADMINISTRATOR, RoleCodes.SIDE_ADMINISTRATOR,
-            RoleCodes.COSC, RoleCodes.COMMANDER, RoleCodes.PLANNER);
+            RoleCodes.COSC, RoleCodes.THEATRE_COMMANDER, RoleCodes.COMMANDER, RoleCodes.PLANNER);
 
     private final RoleRepository roles;
     private final FunctionalityRepository functionalities;

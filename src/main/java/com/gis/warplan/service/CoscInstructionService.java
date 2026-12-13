@@ -49,7 +49,7 @@ public class CoscInstructionService {
 
     @Transactional(readOnly = true)
     public List<TheatreRef> listTheatres(Long gameId) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS);
+        requireManage();
         requireGame(gameId);
         AppUser user = requireCaller();
         return theatres.theatresForMarkedUser(user, gameId);
@@ -57,7 +57,7 @@ public class CoscInstructionService {
 
     @Transactional(readOnly = true)
     public List<CoscInstruction> list(Long gameId, String theatrePlayingNodeId) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS);
+        requireViewOrManage();
         requireGame(gameId);
         AppUser user = requireCaller();
         List<CoscInstruction> rows = theatrePlayingNodeId == null || theatrePlayingNodeId.isBlank()
@@ -69,10 +69,15 @@ public class CoscInstructionService {
 
     @Transactional(readOnly = true)
     public CoscInstruction get(Long id) {
-        access.requireFunctionality(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS);
+        requireViewOrManage();
         CoscInstruction row = find(id);
         requireCallerAccess(row);
         return row;
+    }
+
+    @Transactional(readOnly = true)
+    public boolean canManage() {
+        return access.hasFunctionality(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS);
     }
 
     @Transactional
@@ -159,6 +164,16 @@ public class CoscInstructionService {
 
     private boolean canAccessTheatre(AppUser user, Long gameId, String theatrePlayingNodeId) {
         return theatres.requireAllowedTheatre(user, gameId, theatrePlayingNodeId).isPresent();
+    }
+
+    private void requireViewOrManage() {
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS);
+    }
+
+    private void requireManage() {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS);
     }
 
     private static String blankToNull(String value) {

@@ -7,6 +7,7 @@ public final class RoleCodes {
     public static final String COMMANDER = "COMMANDER";
     public static final String PLANNER = "PLANNER";
     public static final String COSC = "COSC";
+    public static final String THEATRE_COMMANDER = "THEATRE_COMMANDER";
 
     private RoleCodes() {
     }

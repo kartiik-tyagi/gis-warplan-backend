@@ -93,6 +93,9 @@ public class CoscInstructionController {
     @PostMapping(path = "/cosc-instructions/{id}/files", consumes = "multipart/form-data")
     public ResponseEntity<FileResponse> uploadFile(@PathVariable Long id, @RequestParam("file") MultipartFile file)
             throws IOException {
+        if (!instructions.canManage()) {
+            throw new ForbiddenException("You cannot change COSC instruction files.");
+        }
         CoscInstruction row = instructions.get(id);
         FileView stored = files.add(ExerciseDocumentOwnerType.COSC_INSTRUCTION, row.getId(), file, null);
         return ResponseEntity.status(HttpStatus.CREATED).body(FileResponse.of(stored));
@@ -108,6 +111,9 @@ public class CoscInstructionController {
 
     @DeleteMapping("/cosc-instructions/{id}/files/{fileId}")
     public ResponseEntity<Void> deleteFile(@PathVariable Long id, @PathVariable String fileId) {
+        if (!instructions.canManage()) {
+            throw new ForbiddenException("You cannot change COSC instruction files.");
+        }
         CoscInstruction row = instructions.get(id);
         files.delete(ExerciseDocumentOwnerType.COSC_INSTRUCTION, row.getId(), parseFileId(fileId), null);
         return ResponseEntity.noContent().build();

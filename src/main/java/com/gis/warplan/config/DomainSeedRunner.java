@@ -89,6 +89,8 @@ public class DomainSeedRunner implements ApplicationRunner {
             Map.entry(FunctionalityCodes.MANAGE_RM_DIRECTIVES, "Manage RM executive directives"),
             Map.entry(FunctionalityCodes.MANAGE_NATIONAL_AIM, "Manage national and military aim"),
             Map.entry(FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS, "Manage COSC instructions"),
+            Map.entry(FunctionalityCodes.VIEW_COSC_INSTRUCTIONS, "View COSC instructions"),
+            Map.entry(FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS, "Manage theatre instructions"),
             Map.entry(FunctionalityCodes.VIEW_SCENARIO, "View scenario"),
             Map.entry(FunctionalityCodes.VIEW_RM_DIRECTIVES, "View RM executive directives"),
             Map.entry(FunctionalityCodes.VIEW_NATIONAL_AIM, "View national and military aim"),
@@ -162,6 +164,14 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS), true);
+        seedRole(RoleCodes.THEATRE_COMMANDER, "Theatre Commander", ids(functionalityIds,
+                FunctionalityCodes.MAP_VIEW,
+                FunctionalityCodes.CHOOSE_THEME,
+                FunctionalityCodes.VIEW_SCENARIO,
+                FunctionalityCodes.VIEW_RM_DIRECTIVES,
+                FunctionalityCodes.VIEW_NATIONAL_AIM,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS), true);
         seedApex(administrator);
         seedMoonPhases();
     }

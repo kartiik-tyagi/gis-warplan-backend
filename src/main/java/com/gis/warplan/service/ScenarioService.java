@@ -58,6 +58,7 @@ public class ScenarioService {
     private final NationalMilitaryAimService aims;
     private final ExerciseDocumentFileService documentFiles;
     private final CoscInstructionService coscInstructions;
+    private final TheatreInstructionService theatreInstructions;
     private final DomainEventPublisher realtime;
 
     public ScenarioService(ScenarioRepository scenarios, GameRepository games, MoonPhaseRepository moonPhases,
@@ -66,7 +67,7 @@ public class ScenarioService {
             AccessService access, AuditService audit, ScenarioAttachmentService attachments,
             ActivationService activation, RmExecutiveDirectiveService directives, NationalMilitaryAimService aims,
             ExerciseDocumentFileService documentFiles, CoscInstructionService coscInstructions,
-            DomainEventPublisher realtime) {
+            TheatreInstructionService theatreInstructions, DomainEventPublisher realtime) {
         this.scenarios = scenarios;
         this.games = games;
         this.moonPhases = moonPhases;
@@ -82,6 +83,7 @@ public class ScenarioService {
         this.aims = aims;
         this.documentFiles = documentFiles;
         this.coscInstructions = coscInstructions;
+        this.theatreInstructions = theatreInstructions;
         this.realtime = realtime;
     }
 
@@ -105,7 +107,10 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_RM_DIRECTIVES,
                 FunctionalityCodes.MANAGE_NATIONAL_AIM,
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
-                FunctionalityCodes.VIEW_NATIONAL_AIM);
+                FunctionalityCodes.VIEW_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
         return scenarios.findAll(Sort.by(Sort.Order.asc("name").ignoreCase()));
     }
 
@@ -118,7 +123,10 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_RM_DIRECTIVES,
                 FunctionalityCodes.MANAGE_NATIONAL_AIM,
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
-                FunctionalityCodes.VIEW_NATIONAL_AIM);
+                FunctionalityCodes.VIEW_NATIONAL_AIM,
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
         return findScenario(id);
     }
 
@@ -235,7 +243,10 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_GAME,
                 FunctionalityCodes.MANAGE_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_PLAYING_ORBAT,
-                FunctionalityCodes.MANAGE_ALLIANCE);
+                FunctionalityCodes.MANAGE_ALLIANCE,
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
         findScenario(scenarioId);
         return games.findByScenarioIdOrderByNameAsc(scenarioId);
     }
@@ -246,7 +257,10 @@ public class ScenarioService {
                 FunctionalityCodes.MANAGE_GAME,
                 FunctionalityCodes.MANAGE_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_PLAYING_ORBAT,
-                FunctionalityCodes.MANAGE_ALLIANCE);
+                FunctionalityCodes.MANAGE_ALLIANCE,
+                FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
+                FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
+                FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS);
         return findGame(id);
     }
 
@@ -333,6 +347,7 @@ public class ScenarioService {
      */
     private void purgeGame(Game game) {
         coscInstructions.purgeGame(game.getId());
+        theatreInstructions.purgeGame(game.getId());
         aims.purgeGame(game.getId());
         for (PlayingOrbat orbat : playingOrbats.findByGameId(game.getId())) {
             for (AppUser assigned : users.findByPlayingOrbatId(orbat.getId())) {

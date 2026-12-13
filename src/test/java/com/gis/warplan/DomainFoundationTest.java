@@ -57,7 +57,7 @@ class DomainFoundationTest {
         seedRunner.run(null);
         seedRunner.run(null);
         assertThat(functionalities.count()).isEqualTo(FunctionalityCodes.ALL.size());
-        assertThat(roles.count()).isEqualTo(3);
+        assertThat(roles.count()).isEqualTo(4);
         assertThat(themes.count()).isEqualTo(17);
         assertThat(themes.findByName("Blue")).isPresent();
         assertThat(themes.findFirstByDefaultThemeTrueOrderByIdAsc()).isPresent();

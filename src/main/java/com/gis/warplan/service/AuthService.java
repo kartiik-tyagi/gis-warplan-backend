@@ -131,6 +131,8 @@ public class AuthService {
 
     private MeResponse me(AppUser user) {
         Activation state = activation.evaluate(user);
+        Long activeScenarioId = activation.activeScenario().map(com.gis.warplan.domain.Scenario::getId).orElse(null);
+        var activeGame = activation.activeGame();
         return new MeResponse(
                 user.getId(),
                 user.getName(),
@@ -145,6 +147,9 @@ public class AuthService {
                 user.getPlayingNodeId(),
                 state.canWork(),
                 state.reason(),
+                activeScenarioId,
+                activeGame.map(com.gis.warplan.domain.Game::getId).orElse(null),
+                activeGame.map(com.gis.warplan.domain.Game::getName).orElse(null),
                 properties.getApplicationName(),
                 pictures.applicationUrl(com.gis.warplan.domain.ApplicationSlot.LOGO),
                 pictures.applicationUrl(com.gis.warplan.domain.ApplicationSlot.FAVICON));
@@ -174,6 +179,9 @@ public class AuthService {
             String playingNodeId,
             boolean canWork,
             String workBlockedReason,
+            Long activeScenarioId,
+            Long activeGameId,
+            String activeGameName,
             String applicationName,
             String logoUrl,
             String faviconUrl) {

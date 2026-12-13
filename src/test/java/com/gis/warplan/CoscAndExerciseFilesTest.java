@@ -17,11 +17,14 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
+import com.gis.warplan.domain.AppUser;
 import com.gis.warplan.domain.RoleCodes;
+import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.RoleRepository;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -34,6 +37,10 @@ class CoscAndExerciseFilesTest {
     private TestRestTemplate rest;
     @Autowired
     private RoleRepository roles;
+    @Autowired
+    private AppUserRepository users;
+    @Autowired
+    private PasswordEncoder passwordEncoder;
 
     @Test
     void scenarioMultiFileEndpointsWork() {
@@ -59,8 +66,41 @@ class CoscAndExerciseFilesTest {
     }
 
     @Test
-    void coscRoleIsSeeded() {
+    void coscAndTheatreCommanderRolesAreSeeded() {
         assertThat(roles.findByCode(RoleCodes.COSC)).isPresent();
+        assertThat(roles.findByCode(RoleCodes.THEATRE_COMMANDER)).isPresent();
+        assertThat(roles.findByCode(RoleCodes.THEATRE_COMMANDER).orElseThrow().getFunctionalityIds()).isNotEmpty();
+    }
+
+    @Test
+    void meReportsActiveScenarioAndCoscCanListGames() {
+        String admin = token("APEX", "123");
+        ResponseEntity<Map> scenario = rest.exchange("/api/v1/scenarios", HttpMethod.POST,
+                json(admin, Map.of("name", "Active-" + unique())), Map.class);
+        assertThat(scenario.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        long scenarioId = ((Number) scenario.getBody().get("id")).longValue();
+        rest.exchange("/api/v1/scenarios/" + scenarioId + "/activate", HttpMethod.POST, bearer(admin), Void.class);
+
+        ResponseEntity<Map> game = rest.exchange("/api/v1/scenarios/" + scenarioId + "/games", HttpMethod.POST,
+                json(admin, Map.of("name", "Game-" + unique())), Map.class);
+        assertThat(game.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+
+        ResponseEntity<Map> me = rest.exchange("/api/v1/auth/me", HttpMethod.GET, bearer(admin), Map.class);
+        assertThat(me.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) me.getBody().get("activeScenarioId")).longValue()).isEqualTo(scenarioId);
+
+        String coscName = "cosc-" + unique();
+        AppUser coscUser = new AppUser();
+        coscUser.setName(coscName);
+        coscUser.setPasswordHash(passwordEncoder.encode("secret1"));
+        coscUser.setRoleIds(List.of(roles.findByCode(RoleCodes.COSC).orElseThrow().getId()));
+        coscUser.setActive(true);
+        users.save(coscUser);
+        String cosc = token(coscName, "secret1");
+        ResponseEntity<List> games = rest.exchange("/api/v1/scenarios/" + scenarioId + "/games", HttpMethod.GET,
+                bearer(cosc), List.class);
+        assertThat(games.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(games.getBody()).isNotEmpty();
     }
 
     private void uploadFile(String token, String path, String name, byte[] bytes) {

@@ -17,6 +17,7 @@ import com.gis.warplan.domain.PlayingOrbat;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.web.BadRequestException;
+import com.gis.warplan.web.ForbiddenException;
 import com.gis.warplan.web.NotFoundException;
 
 @Service
@@ -38,6 +39,9 @@ public class TheatreScopeService {
     public record TheatreRef(String playingNodeId, String label, Long sideId) {
     }
 
+    public record NodeRef(String playingNodeId, String label, Long sideId) {
+    }
+
     @Transactional(readOnly = true)
     public List<TheatreRef> theatresForMarkedUser(AppUser user, Long gameId) {
         if (user.getPlayingOrbatId() == null || user.getPlayingNodeId() == null || user.getPlayingNodeId().isBlank()) {
@@ -56,6 +60,40 @@ public class TheatreScopeService {
         return theatresForMarkedUser(user, gameId).stream()
                 .filter(ref -> ref.playingNodeId().equals(theatrePlayingNodeId))
                 .findFirst();
+    }
+
+    /**
+     * Direct children of a theatre the caller is allowed to use. Used when a Theatre Commander
+     * addresses an instruction to GOC / AOC / FOC / Naval air (or any other direct child).
+     */
+    @Transactional(readOnly = true)
+    public List<NodeRef> directChildrenOfTheatre(AppUser user, Long gameId, String theatrePlayingNodeId) {
+        TheatreRef theatre = requireAllowedTheatre(user, gameId, theatrePlayingNodeId)
+                .orElseThrow(() -> new ForbiddenException("You cannot use that theatre."));
+        if (user.getPlayingOrbatId() == null) {
+            return List.of();
+        }
+        PlayingOrbat orbat = playingOrbats.findById(user.getPlayingOrbatId())
+                .orElseThrow(() -> new NotFoundException("Playing ORBAT not found."));
+        if (!gameId.equals(orbat.getGameId())) {
+            return List.of();
+        }
+        List<Map<String, Object>> nodes = OrbatSupport.nodesOf(orbat.getOrbatJson());
+        List<NodeRef> children = new ArrayList<>();
+        for (Map<String, Object> node : nodes) {
+            Object parent = node.get("parentId");
+            if (!(parent instanceof String parentId) || !theatre.playingNodeId().equals(parentId)) {
+                continue;
+            }
+            Object id = node.get("id");
+            if (!(id instanceof String nodeId) || nodeId.isBlank()) {
+                continue;
+            }
+            children.add(new NodeRef(nodeId, String.valueOf(node.get("name")),
+                    OrbatSupport.asLong(node.get("homeSideId"))));
+        }
+        children.sort((a, b) -> a.label().compareToIgnoreCase(b.label()));
+        return children;
     }
 
     @Transactional(readOnly = true)

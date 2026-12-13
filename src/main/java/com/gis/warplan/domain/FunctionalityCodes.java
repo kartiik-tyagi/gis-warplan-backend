@@ -33,6 +33,8 @@ public final class FunctionalityCodes {
     public static final String MANAGE_RM_DIRECTIVES = "MANAGE_RM_DIRECTIVES";
     public static final String MANAGE_NATIONAL_AIM = "MANAGE_NATIONAL_AIM";
     public static final String MANAGE_COSC_INSTRUCTIONS = "MANAGE_COSC_INSTRUCTIONS";
+    public static final String VIEW_COSC_INSTRUCTIONS = "VIEW_COSC_INSTRUCTIONS";
+    public static final String MANAGE_THEATRE_INSTRUCTIONS = "MANAGE_THEATRE_INSTRUCTIONS";
     public static final String VIEW_SCENARIO = "VIEW_SCENARIO";
     public static final String VIEW_RM_DIRECTIVES = "VIEW_RM_DIRECTIVES";
     public static final String VIEW_NATIONAL_AIM = "VIEW_NATIONAL_AIM";
@@ -66,6 +68,8 @@ public final class FunctionalityCodes {
             MANAGE_RM_DIRECTIVES,
             MANAGE_NATIONAL_AIM,
             MANAGE_COSC_INSTRUCTIONS,
+            VIEW_COSC_INSTRUCTIONS,
+            MANAGE_THEATRE_INSTRUCTIONS,
             VIEW_SCENARIO,
             VIEW_RM_DIRECTIVES,
             VIEW_NATIONAL_AIM,
