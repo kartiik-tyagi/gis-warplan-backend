@@ -52,6 +52,28 @@ class MastersAndOrbatFlowTest {
     }
 
     @Test
+    void countrySideKeepsUniqueRealWorldCountry() {
+        String admin = token("APEX", "123");
+        String suffix = UUID.randomUUID().toString().substring(0, 6);
+
+        Map<String, Object> firstBody = force(admin, "India Force " + suffix);
+        firstBody.put("country", "INDIA");
+        Map first = created(call(admin, HttpMethod.POST, "/api/v1/sides", firstBody));
+        assertThat(first.get("country")).isEqualTo("INDIA");
+        assertThat(first.get("countryLabel")).isEqualTo("India");
+
+        Map<String, Object> clash = force(admin, "Other India " + suffix);
+        clash.put("country", "INDIA");
+        assertThat(call(admin, HttpMethod.POST, "/api/v1/sides", clash).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+
+        Map<String, Object> secondBody = force(admin, "Japan Force " + suffix);
+        secondBody.put("country", "JAPAN");
+        Map second = created(call(admin, HttpMethod.POST, "/api/v1/sides", secondBody));
+        assertThat(second.get("country")).isEqualTo("JAPAN");
+    }
+
+    @Test
     void sideStandardOrbatMarkUserScenarioGameAndAllianceFlow() {
         String admin = token("APEX", "123");
         String suffix = UUID.randomUUID().toString().substring(0, 6);

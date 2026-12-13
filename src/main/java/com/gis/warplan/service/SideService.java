@@ -10,6 +10,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.gis.warplan.domain.Country;
 import com.gis.warplan.domain.Side;
 import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.repository.AllianceMemberRepository;
@@ -17,6 +18,7 @@ import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.ForbiddenException;
 import com.gis.warplan.web.NotFoundException;
@@ -70,14 +72,15 @@ public class SideService {
 
     /**
      * Creates a country side and its standard-ORBAT root together. Alliances are created through the game
-     * alliance endpoint. A theme is required and must be free.
+     * alliance endpoint. A theme is required and must be free. {@code country} is optional association
+     * with a real-world country and must be unique when set.
      */
     @Transactional
-    public Side create(String name, String description, String colour, String icon, Long themeId) {
+    public Side create(String name, String description, String colour, String icon, Long themeId, Country country) {
         if (access.isSideScoped()) {
             throw new ForbiddenException("A side administrator cannot create sides.");
         }
-        Side side = build(new Side(), KIND_COUNTRY, name, description, colour, icon, themeId);
+        Side side = build(new Side(), KIND_COUNTRY, name, description, colour, icon, themeId, country);
         Side saved = sides.saveAndFlush(side);
         standardOrbatService.createRootIfAbsent(saved);
         log.info("side.created id={} name={}", saved.getId(), saved.getName());
@@ -87,7 +90,8 @@ public class SideService {
     }
 
     @Transactional
-    public Side update(Long id, String name, String description, String colour, String icon, Long themeId) {
+    public Side update(Long id, String name, String description, String colour, String icon, Long themeId,
+            Country country) {
         Side side = get(id);
         access.requireSideScope(id);
         Side saved = sides.save(build(side, side.getKind(),
@@ -95,7 +99,8 @@ public class SideService {
                 description == null ? side.getDescription() : description,
                 colour == null ? side.getColour() : colour,
                 icon == null ? side.getIcon() : icon,
-                themeId == null ? side.getThemeId() : themeId));
+                themeId == null ? side.getThemeId() : themeId,
+                country));
         syncRootName(saved);
         log.info("side.updated id={}", saved.getId());
         audit.record("UPDATE", "Side", saved.getId(), "Side " + saved.getName() + " updated", Map.of());
@@ -151,12 +156,18 @@ public class SideService {
 
     /**
      * Fills the editable fields; shared with alliance creation. Names are unique among country sides and, for
-     * alliance sides, within their game (set {@code gameId} on the side before calling).
+     * alliance sides, within their game (set {@code gameId} on the side before calling). Alliance sides never
+     * carry a country; country sides may optionally link one unique real-world {@link Country}.
      */
     Side build(Side side, String kind, String name, String description, String colour, String icon, Long themeId) {
+        return build(side, kind, name, description, colour, icon, themeId, null);
+    }
+
+    Side build(Side side, String kind, String name, String description, String colour, String icon, Long themeId,
+            Country country) {
         String trimmed = name.trim();
         sides.findByName(trimmed).stream()
-                .filter(other -> !other.getId().equals(side.getId()))
+                .filter(other -> !Objects.equals(other.getId(), side.getId()))
                 .filter(other -> Objects.equals(other.getGameId(), side.getGameId()))
                 .findAny()
                 .ifPresent(other -> {
@@ -172,6 +183,31 @@ public class SideService {
         side.setColour(colour == null || colour.isBlank() ? null : colour.trim());
         side.setIcon(icon == null || icon.isBlank() ? null : icon.trim());
         side.setThemeId(themeId);
+        applyCountry(side, kind, country);
         return side;
+    }
+
+    /**
+     * Country association is only for country sides. Null on update keeps the existing value; alliance
+     * sides always clear it. A country may be allotted to only one side.
+     */
+    private void applyCountry(Side side, String kind, Country country) {
+        if (KIND_ALLIANCE.equals(kind)) {
+            if (country != null) {
+                throw new BadRequestException("Alliance sides do not have a country.");
+            }
+            side.setCountry(null);
+            return;
+        }
+        Country next = country != null ? country : side.getCountry();
+        if (next != null) {
+            sides.findByCountry(next).stream()
+                    .filter(other -> !Objects.equals(other.getId(), side.getId()))
+                    .findAny()
+                    .ifPresent(other -> {
+                        throw new ConflictException("Country " + next.label() + " is already allotted to another side.");
+                    });
+        }
+        side.setCountry(next);
     }
 }

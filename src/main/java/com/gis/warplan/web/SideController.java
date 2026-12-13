@@ -1,6 +1,8 @@
 package com.gis.warplan.web;
 
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 
 import org.springframework.http.HttpStatus;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.gis.warplan.domain.Country;
 import com.gis.warplan.domain.FunctionalityCodes;
 import com.gis.warplan.domain.Side;
 import com.gis.warplan.service.AccessService;
@@ -46,6 +49,16 @@ public class SideController {
         return sides.list().stream().map(SideResponse::of).toList();
     }
 
+    /** Real-world countries that may be allotted to a country side. */
+    @GetMapping("/countries")
+    public List<CountryOption> countries() {
+        access.requirePrincipal();
+        return Arrays.stream(Country.values())
+                .sorted(Comparator.comparing(Country::label, String.CASE_INSENSITIVE_ORDER))
+                .map(CountryOption::of)
+                .toList();
+    }
+
     @GetMapping("/{id}")
     public SideResponse get(@PathVariable Long id) {
         access.requirePrincipal();
@@ -56,7 +69,7 @@ public class SideController {
     public ResponseEntity<SideResponse> create(@Valid @RequestBody SideRequest request) {
         access.requireAnyFunctionality(FunctionalityCodes.MANAGE_SIDES, FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         Side side = sides.create(request.name(), request.description(), request.colour(), request.icon(),
-                request.themeId());
+                request.themeId(), request.country());
         return ResponseEntity.status(HttpStatus.CREATED).body(SideResponse.of(side));
     }
 
@@ -64,7 +77,7 @@ public class SideController {
     public SideResponse update(@PathVariable Long id, @Valid @RequestBody SideRequest request) {
         access.requireAnyFunctionality(FunctionalityCodes.MANAGE_SIDES, FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         return SideResponse.of(sides.update(id, request.name(), request.description(), request.colour(),
-                request.icon(), request.themeId()));
+                request.icon(), request.themeId(), request.country()));
     }
 
     @DeleteMapping("/{id}")
@@ -79,15 +92,25 @@ public class SideController {
             @Size(max = 500) String description,
             @Pattern(regexp = "^#[0-9A-Fa-f]{6}$") String colour,
             @Size(max = 300) String icon,
-            Long themeId) {
+            Long themeId,
+            Country country) {
     }
 
-    public record SideResponse(Long id, String name, String kind, String description, String colour, String icon,
-            Long themeId, Long gameId, Long scenarioId, Instant createdAt, Instant updatedAt) {
+    public record CountryOption(String code, String label) {
+        static CountryOption of(Country country) {
+            return new CountryOption(country.name(), country.label());
+        }
+    }
+
+    public record SideResponse(Long id, String name, String kind, Country country, String countryLabel,
+            String description, String colour, String icon, Long themeId, Long gameId, Long scenarioId,
+            Instant createdAt, Instant updatedAt) {
 
         public static SideResponse of(Side side) {
-            return new SideResponse(side.getId(), side.getName(), side.getKind(), side.getDescription(),
-                    side.getColour(), side.getIcon(), side.getThemeId(), side.getGameId(), side.getScenarioId(),
+            Country country = side.getCountry();
+            return new SideResponse(side.getId(), side.getName(), side.getKind(), country,
+                    country == null ? null : country.label(), side.getDescription(), side.getColour(),
+                    side.getIcon(), side.getThemeId(), side.getGameId(), side.getScenarioId(),
                     side.getCreatedAt(), side.getUpdatedAt());
         }
     }

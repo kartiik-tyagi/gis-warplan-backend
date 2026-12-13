@@ -7,7 +7,9 @@ import lombok.Getter;
 import lombok.Setter;
 
 @Entity
-@Table(name = "side")
+@Table(name = "side", uniqueConstraints = {
+        @UniqueConstraint(name = "uk_side_country", columnNames = "country")
+})
 @Getter
 @Setter
 public class Side {
@@ -22,6 +24,14 @@ public class Side {
     /** country or alliance. */
     @Column(nullable = false, length = 20)
     private String kind;
+
+    /**
+     * Real-world country linked to a country side. Null for alliance sides and for country sides
+     * that have not been allotted yet. Unique when set so two sides never share a country.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(length = 80)
+    private Country country;
 
     @Column(length = 500)
     private String description;
