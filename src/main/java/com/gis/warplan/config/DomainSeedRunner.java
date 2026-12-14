@@ -74,6 +74,7 @@ public class DomainSeedRunner implements ApplicationRunner {
             Map.entry(FunctionalityCodes.MANAGE_USERS, "Manage users"),
             Map.entry(FunctionalityCodes.MARK_AS_USER, "Mark as user"),
             Map.entry(FunctionalityCodes.MANAGE_STANDARD_ORBAT, "Manage standard ORBAT"),
+            Map.entry(FunctionalityCodes.VIEW_ORBAT, "View ORBAT"),
             Map.entry(FunctionalityCodes.MANAGE_AIR, "Manage air"),
             Map.entry(FunctionalityCodes.MANAGE_LAND, "Manage land"),
             Map.entry(FunctionalityCodes.MANAGE_NAVAL, "Manage naval"),
@@ -145,6 +146,7 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.MANAGE_USERS,
                 FunctionalityCodes.MARK_AS_USER,
                 FunctionalityCodes.MANAGE_STANDARD_ORBAT,
+                FunctionalityCodes.VIEW_ORBAT,
                 FunctionalityCodes.MANAGE_AIR,
                 FunctionalityCodes.MANAGE_LAND,
                 FunctionalityCodes.MANAGE_NAVAL,
@@ -167,7 +169,8 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.VIEW_RM_DIRECTIVES,
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.MANAGE_COSC_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_VA_VP), true);
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_ORBAT), true);
         seedRole(RoleCodes.THEATRE_COMMANDER, "Theatre Commander", ids(functionalityIds,
                 FunctionalityCodes.MAP_VIEW,
                 FunctionalityCodes.CHOOSE_THEME,
@@ -176,9 +179,31 @@ public class DomainSeedRunner implements ApplicationRunner {
                 FunctionalityCodes.VIEW_NATIONAL_AIM,
                 FunctionalityCodes.VIEW_COSC_INSTRUCTIONS,
                 FunctionalityCodes.MANAGE_THEATRE_INSTRUCTIONS,
-                FunctionalityCodes.MANAGE_VA_VP), true);
+                FunctionalityCodes.MANAGE_VA_VP,
+                FunctionalityCodes.VIEW_ORBAT), true);
+        ensureViewOrbatOnAllRoles(functionalityIds);
         seedApex(administrator);
         seedMoonPhases();
+    }
+
+    /** Every role can open ORBAT read-only; manage rights stay on Side Apex / Administrator. */
+    private void ensureViewOrbatOnAllRoles(Map<String, Long> functionalityIds) {
+        Long viewId = functionalityIds.get(FunctionalityCodes.VIEW_ORBAT);
+        if (viewId == null) {
+            return;
+        }
+        for (RoleEntity role : roles.findAll()) {
+            List<Long> ids = role.getFunctionalityIds() == null
+                    ? new ArrayList<>()
+                    : new ArrayList<>(role.getFunctionalityIds());
+            if (ids.contains(viewId)) {
+                continue;
+            }
+            ids.add(viewId);
+            role.setFunctionalityIds(ids);
+            roles.save(role);
+            log.info("Added VIEW_ORBAT to role {}", role.getCode());
+        }
     }
 
     private void seedMoonPhases() {

@@ -18,6 +18,7 @@ public final class FunctionalityCodes {
     public static final String MANAGE_USERS = "MANAGE_USERS";
     public static final String MARK_AS_USER = "MARK_AS_USER";
     public static final String MANAGE_STANDARD_ORBAT = "MANAGE_STANDARD_ORBAT";
+    public static final String VIEW_ORBAT = "VIEW_ORBAT";
     public static final String MANAGE_AIR = "MANAGE_AIR";
     public static final String MANAGE_LAND = "MANAGE_LAND";
     public static final String MANAGE_NAVAL = "MANAGE_NAVAL";
@@ -55,6 +56,7 @@ public final class FunctionalityCodes {
             MANAGE_USERS,
             MARK_AS_USER,
             MANAGE_STANDARD_ORBAT,
+            VIEW_ORBAT,
             MANAGE_AIR,
             MANAGE_LAND,
             MANAGE_NAVAL,

@@ -124,6 +124,34 @@ public class AccessService {
         }
     }
 
+    /**
+     * Side the caller may see in ORBAT when not an administrator: administered side
+     * (Side Apex) or marked-seat home side (COSC / Theatre Commander / …).
+     */
+    @Transactional(readOnly = true)
+    public Long orbatSideId() {
+        if (isAdministrator()) {
+            return null;
+        }
+        Long administered = administeredSideId();
+        if (administered != null) {
+            return administered;
+        }
+        return homeSideId();
+    }
+
+    /** Non-admins may only read the ORBAT for their own side. */
+    @Transactional(readOnly = true)
+    public void requireOrbatSideAccess(Long sideId) {
+        if (isAdministrator()) {
+            return;
+        }
+        Long own = orbatSideId();
+        if (own == null || sideId == null || !own.equals(sideId)) {
+            throw new ForbiddenException("You can only view the ORBAT for your side.");
+        }
+    }
+
     @Transactional(readOnly = true)
     public boolean isAdministrator(AppUser user) {
         return resolveRoleCodes(user).contains(RoleCodes.ADMINISTRATOR);

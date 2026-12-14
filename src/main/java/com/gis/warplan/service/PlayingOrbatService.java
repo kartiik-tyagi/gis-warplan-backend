@@ -77,12 +77,23 @@ public class PlayingOrbatService {
 
     @Transactional(readOnly = true)
     public List<PlayingOrbat> list(Long gameId) {
-        access.requireAnyFunctionality(FunctionalityCodes.MANAGE_PLAYING_ORBAT, FunctionalityCodes.MANAGE_ALLIANCE);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_PLAYING_ORBAT,
+                FunctionalityCodes.MANAGE_ALLIANCE,
+                FunctionalityCodes.VIEW_ORBAT);
         requireGame(gameId);
-        return playingOrbats.findByGameIdOrderByNameAsc(gameId);
+        List<PlayingOrbat> rows = playingOrbats.findByGameIdOrderByNameAsc(gameId);
+        if (access.isAdministrator()) {
+            return rows;
+        }
+        Long own = access.orbatSideId();
+        if (own == null) {
+            return List.of();
+        }
+        return rows.stream().filter(row -> own.equals(row.getSideId())).toList();
     }
 
-    /** Readable by ORBAT managers and by the users the ORBAT is assigned to. */
+    /** Readable by ORBAT managers, viewers of their own side, and assigned marked users. */
     @Transactional(readOnly = true)
     public PlayingOrbat get(Long gameId, Long id) {
         UserPrincipal principal = access.requirePrincipal();
@@ -90,12 +101,20 @@ public class PlayingOrbatService {
         PlayingOrbat orbat = find(gameId, id);
         boolean manager = access.isAdministrator() || principal.hasFunctionality(FunctionalityCodes.MANAGE_PLAYING_ORBAT)
                 || principal.hasFunctionality(FunctionalityCodes.MANAGE_ALLIANCE);
-        if (!manager) {
-            boolean assigned = users.findById(principal.userId())
-                    .map(user -> id.equals(user.getPlayingOrbatId())).orElse(false);
-            if (!assigned) {
-                throw new ForbiddenException("You do not have access to this playing ORBAT.");
+        if (manager) {
+            if (!access.isAdministrator()) {
+                access.requireOrbatSideAccess(orbat.getSideId());
             }
+            return orbat;
+        }
+        if (principal.hasFunctionality(FunctionalityCodes.VIEW_ORBAT)) {
+            access.requireOrbatSideAccess(orbat.getSideId());
+            return orbat;
+        }
+        boolean assigned = users.findById(principal.userId())
+                .map(user -> id.equals(user.getPlayingOrbatId())).orElse(false);
+        if (!assigned) {
+            throw new ForbiddenException("You do not have access to this playing ORBAT.");
         }
         return orbat;
     }
@@ -296,7 +315,10 @@ public class PlayingOrbatService {
 
     @Transactional(readOnly = true)
     public List<Alliance> listAlliances(Long gameId) {
-        access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ALLIANCE, FunctionalityCodes.MANAGE_PLAYING_ORBAT);
+        access.requireAnyFunctionality(
+                FunctionalityCodes.MANAGE_ALLIANCE,
+                FunctionalityCodes.MANAGE_PLAYING_ORBAT,
+                FunctionalityCodes.VIEW_ORBAT);
         requireGame(gameId);
         List<Alliance> result = new ArrayList<>();
         for (PlayingOrbat orbat : playingOrbats.findByGameIdOrderByNameAsc(gameId)) {

@@ -62,6 +62,7 @@ public class StandardOrbatService {
     public StandardOrbat get(Long sideId) {
         List<String> codes = new ArrayList<>();
         codes.add(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
+        codes.add(FunctionalityCodes.VIEW_ORBAT);
         codes.add(FunctionalityCodes.MARK_AS_USER);
         codes.add(FunctionalityCodes.MANAGE_PLAYING_ORBAT);
         codes.add(FunctionalityCodes.MANAGE_ALLIANCE);
@@ -69,7 +70,7 @@ public class StandardOrbatService {
         codes.addAll(FunctionalityCodes.STANDARD_DATA_BOOKS);
         access.requireAnyFunctionality(codes.toArray(String[]::new));
         side(sideId);
-        access.requireSideScope(sideId);
+        access.requireOrbatSideAccess(sideId);
         return find(sideId);
     }
 
@@ -132,6 +133,7 @@ public class StandardOrbatService {
     @Transactional
     public StandardOrbat update(Long sideId, Map<String, Object> orbatJson, Map<String, Object> metadata, Long version) {
         side(sideId);
+        // Writes stay on Manage standard ORBAT (Side Apex / Administrator), not View ORBAT.
         access.requireSideScope(sideId);
         StandardOrbat orbat = find(sideId);
         if (!Objects.equals(orbat.getVersion(), version)) {
