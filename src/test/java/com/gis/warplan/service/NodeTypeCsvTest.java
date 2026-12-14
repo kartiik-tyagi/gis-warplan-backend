@@ -58,6 +58,19 @@ class NodeTypeCsvTest {
         assertThat(rows.get(0).fields().get(0).get("options")).isEqualTo(List.of("assault"));
     }
 
+    @Test
+    void sidesAndServicesRoundTripByName() {
+        String csv = """
+                code,name,description,icon_path,root,parents,sides,services,fields_json
+                UNIT,Unit,,,false,SIDE,Blue|Red,LAND|AIR,[]
+                """;
+        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(csv, Set.of("SIDE"),
+                java.util.Map.of("blue", 10L, "red", 20L), Set.of(10L, 20L), json);
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).sides()).containsExactly(10L, 20L);
+        assertThat(rows.get(0).services()).containsExactly("LAND", "AIR");
+    }
+
     private BadRequestException catchRead(String csv) {
         try {
             NodeTypeCsv.read(csv, Set.of(), json);

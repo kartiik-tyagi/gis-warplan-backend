@@ -12,23 +12,29 @@ import com.gis.warplan.web.BadRequestException;
 
 /**
  * Turns a node-type properties document into the shape ORBAT already reads:
- * {@code root}, optional {@code parents}, and {@code fields}.
+ * {@code root}, optional {@code parents}, {@code fields}, optional {@code sides},
+ * and optional {@code services}.
  * An empty parent list is omitted, which means any parent. A root with no parents
  * can only sit at the top. A root that names parents may also sit under those types.
+ * Empty or missing {@code sides}/{@code services} means all sides / all services.
  */
 public final class NodeTypeRules {
 
     public static final int MAX_FIELDS = 30;
     public static final int MAX_OPTIONS = 40;
     public static final int MAX_PARENTS = 40;
+    public static final int MAX_SIDES = 80;
+    public static final int MAX_SERVICES = 3;
     public static final int MAX_LABEL = 80;
     public static final int MAX_KEY = 40;
     public static final int MAX_OPTION = 40;
 
+    public static final Set<String> FORCE_SERVICES = Set.of("AIR", "LAND", "NAVAL");
+
     private static final int MAX_ERRORS = 48;
     private static final Pattern KEY = Pattern.compile("^[a-z][a-z0-9_]*$");
     private static final Pattern CODE = Pattern.compile("^[A-Z][A-Z0-9_]*$");
-    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields");
+    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields", "sides", "services");
     private static final Set<String> FIELD_KEYS = Set.of("key", "label", "type", "required", "options");
     private static final Set<String> TYPES = Set.of("text", "number", "choice");
     private static final Set<String> RESERVED = Set.of(
@@ -38,6 +44,15 @@ public final class NodeTypeRules {
     }
 
     public static Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Set<String> knownCodes) {
+        return normalize(incoming, ownCode, knownCodes, null);
+    }
+
+    /**
+     * @param knownSideIds when non-null, each side id must be present; null skips existence checks
+     *                     (used by unit tests that only cover other rules).
+     */
+    public static Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Set<String> knownCodes,
+            Set<Long> knownSideIds) {
         if (incoming == null || incoming.isEmpty()) {
             return defaults();
         }
@@ -50,6 +65,8 @@ public final class NodeTypeRules {
         boolean root = readFlag(incoming.get("root"), "properties.root", errors);
         List<String> parents = readParents(incoming.get("parents"), ownCode, knownCodes, errors);
         List<Map<String, Object>> fields = readFields(incoming.get("fields"), errors);
+        List<Long> sides = readSides(incoming.get("sides"), knownSideIds, errors);
+        List<String> services = readServices(incoming.get("services"), errors);
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type properties are not valid.", errors);
         }
@@ -59,6 +76,12 @@ public final class NodeTypeRules {
             stored.put("parents", parents);
         }
         stored.put("fields", fields);
+        if (!sides.isEmpty()) {
+            stored.put("sides", sides);
+        }
+        if (!services.isEmpty()) {
+            stored.put("services", services);
+        }
         return stored;
     }
 
@@ -67,6 +90,112 @@ public final class NodeTypeRules {
         stored.put("root", false);
         stored.put("fields", List.of());
         return stored;
+    }
+
+    /** Allowed side ids; empty means all sides. */
+    public static List<Long> sidesOf(Map<String, Object> properties) {
+        if (properties == null || !(properties.get("sides") instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<Long> sides = new ArrayList<>();
+        for (Object item : list) {
+            Long id = asLong(item);
+            if (id != null && !sides.contains(id)) {
+                sides.add(id);
+            }
+        }
+        return sides;
+    }
+
+    /** Allowed force services; empty means all services. */
+    public static List<String> servicesOf(Map<String, Object> properties) {
+        if (properties == null || !(properties.get("services") instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<String> services = new ArrayList<>();
+        for (Object item : list) {
+            if (item == null) {
+                continue;
+            }
+            String code = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
+            if (FORCE_SERVICES.contains(code) && !services.contains(code)) {
+                services.add(code);
+            }
+        }
+        return services;
+    }
+
+    /** Empty sides on the type means all sides are allowed. */
+    public static boolean sideAllowed(Map<String, Object> properties, Long homeSideId) {
+        List<Long> sides = sidesOf(properties);
+        if (sides.isEmpty()) {
+            return true;
+        }
+        return homeSideId != null && sides.contains(homeSideId);
+    }
+
+    /** Empty services on either type means all services (overlap). */
+    public static boolean servicesOverlap(Map<String, Object> left, Map<String, Object> right) {
+        List<String> a = servicesOf(left);
+        List<String> b = servicesOf(right);
+        if (a.isEmpty() || b.isEmpty()) {
+            return true;
+        }
+        for (String service : a) {
+            if (b.contains(service)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** True when {@code next} is a strict narrowing of sides or services vs {@code previous}. */
+    public static boolean scopeNarrowed(Map<String, Object> previous, Map<String, Object> next) {
+        return sidesNarrowed(sidesOf(previous), sidesOf(next)) || servicesNarrowed(servicesOf(previous), servicesOf(next));
+    }
+
+    private static boolean sidesNarrowed(List<Long> previous, List<Long> next) {
+        if (next.isEmpty()) {
+            return false;
+        }
+        if (previous.isEmpty()) {
+            return true;
+        }
+        for (Long id : previous) {
+            if (!next.contains(id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean servicesNarrowed(List<String> previous, List<String> next) {
+        if (next.isEmpty()) {
+            return false;
+        }
+        if (previous.isEmpty()) {
+            return true;
+        }
+        for (String service : previous) {
+            if (!next.contains(service)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static Long asLong(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value instanceof String text && !text.isBlank()) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static boolean readFlag(Object value, String path, Map<String, String> errors) {
@@ -121,6 +250,73 @@ public final class NodeTypeRules {
             parents.add(code);
         }
         return parents;
+    }
+
+    private static List<Long> readSides(Object raw, Set<Long> knownSideIds, Map<String, String> errors) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (!(raw instanceof List<?> list)) {
+            put(errors, "properties.sides", "Sides must be a list of side ids.");
+            return List.of();
+        }
+        if (list.size() > MAX_SIDES) {
+            put(errors, "properties.sides", "Choose at most " + MAX_SIDES + " sides.");
+        }
+        List<Long> sides = new ArrayList<>();
+        int limit = Math.min(list.size(), MAX_SIDES);
+        for (int index = 0; index < limit; index++) {
+            String path = "properties.sides[" + index + "]";
+            Long id = asLong(list.get(index));
+            if (id == null) {
+                put(errors, path, "Each side must be a numeric id.");
+                continue;
+            }
+            if (knownSideIds != null && !knownSideIds.contains(id)) {
+                put(errors, path, "No side uses this id.");
+                continue;
+            }
+            if (sides.contains(id)) {
+                put(errors, path, "This side is listed more than once.");
+                continue;
+            }
+            sides.add(id);
+        }
+        return sides;
+    }
+
+    private static List<String> readServices(Object raw, Map<String, String> errors) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (!(raw instanceof List<?> list)) {
+            put(errors, "properties.services", "Services must be a list of AIR, LAND, or NAVAL.");
+            return List.of();
+        }
+        if (list.size() > MAX_SERVICES) {
+            put(errors, "properties.services", "Choose at most " + MAX_SERVICES + " services.");
+        }
+        List<String> services = new ArrayList<>();
+        int limit = Math.min(list.size(), MAX_SERVICES);
+        for (int index = 0; index < limit; index++) {
+            String path = "properties.services[" + index + "]";
+            Object item = list.get(index);
+            if (!(item instanceof String text) && !(item instanceof Number)) {
+                put(errors, path, "Each service must be AIR, LAND, or NAVAL.");
+                continue;
+            }
+            String code = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
+            if (!FORCE_SERVICES.contains(code)) {
+                put(errors, path, "Choose AIR, LAND, or NAVAL.");
+                continue;
+            }
+            if (services.contains(code)) {
+                put(errors, path, "This service is listed more than once.");
+                continue;
+            }
+            services.add(code);
+        }
+        return services;
     }
 
     private static List<Map<String, Object>> readFields(Object raw, Map<String, String> errors) {

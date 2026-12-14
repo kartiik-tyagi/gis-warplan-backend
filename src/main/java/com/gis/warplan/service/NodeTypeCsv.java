@@ -16,13 +16,15 @@ import com.gis.warplan.web.BadRequestException;
 
 /**
  * Round-trip CSV for node types. Columns:
- * {@code code,name,description,icon_path,root,parents,fields_json}.
- * Parents are pipe-separated codes. {@code fields_json} is the attribute list
- * {@link NodeTypeRules} already stores. Import is add-and-update only.
+ * {@code code,name,description,icon_path,root,parents,sides,services,fields_json}.
+ * Parents and services are pipe-separated codes; sides are pipe-separated side names.
+ * Legacy files without {@code sides}/{@code services} still import (empty = all).
  */
 public final class NodeTypeCsv {
 
     public static final List<String> HEADER = List.of(
+            "code", "name", "description", "icon_path", "root", "parents", "sides", "services", "fields_json");
+    public static final List<String> LEGACY_HEADER = List.of(
             "code", "name", "description", "icon_path", "root", "parents", "fields_json");
     public static final int MAX_ROWS = 500;
     private static final int MAX_ERRORS = 48;
@@ -34,24 +36,23 @@ public final class NodeTypeCsv {
     }
 
     public record Row(int number, String code, String name, String description, String iconPath, boolean root,
-            List<String> parents, List<Map<String, Object>> fields, Map<String, Object> properties) {
+            List<String> parents, List<Long> sides, List<String> services, List<Map<String, Object>> fields,
+            Map<String, Object> properties) {
     }
 
     public static String write(List<NodeType> types, ObjectMapper json) {
+        return write(types, json, Map.of());
+    }
+
+    public static String write(List<NodeType> types, ObjectMapper json, Map<Long, String> sideNamesById) {
         StringBuilder out = new StringBuilder();
         out.append(String.join(",", HEADER)).append('\n');
+        Map<Long, String> names = sideNamesById == null ? Map.of() : sideNamesById;
         for (NodeType type : types) {
             Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
-            String parents = "";
-            if (properties.get("parents") instanceof List<?> list) {
-                List<String> codes = new ArrayList<>();
-                for (Object item : list) {
-                    if (item != null && !String.valueOf(item).isBlank()) {
-                        codes.add(String.valueOf(item).trim());
-                    }
-                }
-                parents = String.join("|", codes);
-            }
+            String parents = joinCodes(properties.get("parents"));
+            String sides = joinSideNames(NodeTypeRules.sidesOf(properties), names);
+            String services = String.join("|", NodeTypeRules.servicesOf(properties));
             String fields = "[]";
             if (properties.get("fields") instanceof List<?> list) {
                 try {
@@ -66,6 +67,8 @@ public final class NodeTypeCsv {
             out.append(',').append(cell(type.getIconPath()));
             out.append(',').append(Boolean.TRUE.equals(properties.get("root")) ? "true" : "false");
             out.append(',').append(cell(parents));
+            out.append(',').append(cell(sides));
+            out.append(',').append(cell(services));
             out.append(',').append(cell(fields));
             out.append('\n');
         }
@@ -77,6 +80,11 @@ public final class NodeTypeCsv {
      * may be either in this file or already stored. Nothing is written.
      */
     public static List<Row> read(String text, Set<String> extraCodes, ObjectMapper json) {
+        return read(text, extraCodes, Map.of(), null, json);
+    }
+
+    public static List<Row> read(String text, Set<String> extraCodes, Map<String, Long> sideIdsByName,
+            Set<Long> knownSideIds, ObjectMapper json) {
         if (text == null || text.isBlank()) {
             throw new BadRequestException("The CSV file is empty.", Map.of("file", "Choose a CSV file with a header and at least one row."));
         }
@@ -86,7 +94,7 @@ public final class NodeTypeCsv {
             throw new BadRequestException("The CSV file is empty.", Map.of("file", "Choose a CSV file with a header and at least one row."));
         }
         Map<String, String> errors = new LinkedHashMap<>();
-        checkHeader(records.get(0), errors);
+        boolean legacy = checkHeader(records.get(0), errors);
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type CSV is not valid.", errors);
         }
@@ -107,8 +115,9 @@ public final class NodeTypeCsv {
         }
         Set<String> fileCodes = new java.util.LinkedHashSet<>();
         List<Draft> drafts = new ArrayList<>();
+        Map<String, Long> sideLookup = sideIdsByName == null ? Map.of() : sideIdsByName;
         for (int index = 0; index < body.size(); index++) {
-            drafts.add(draft(index + 1, body.get(index), fileCodes, json, errors));
+            drafts.add(draft(index + 1, body.get(index), fileCodes, legacy, sideLookup, json, errors));
         }
         Set<String> known = new java.util.LinkedHashSet<>();
         if (extraCodes != null) {
@@ -128,10 +137,17 @@ public final class NodeTypeCsv {
             incoming.put("root", draft.root);
             incoming.put("parents", draft.parents);
             incoming.put("fields", draft.fields);
+            if (!draft.sides.isEmpty()) {
+                incoming.put("sides", draft.sides);
+            }
+            if (!draft.services.isEmpty()) {
+                incoming.put("services", draft.services);
+            }
             try {
-                Map<String, Object> stored = NodeTypeRules.normalize(incoming, draft.code, known);
+                Map<String, Object> stored = NodeTypeRules.normalize(incoming, draft.code, known, knownSideIds);
                 rows.add(new Row(draft.number, draft.code, draft.name, draft.description, draft.iconPath, draft.root,
-                        parentsOf(stored), fieldsOf(stored), stored));
+                        parentsOf(stored), NodeTypeRules.sidesOf(stored), NodeTypeRules.servicesOf(stored),
+                        fieldsOf(stored), stored));
             } catch (BadRequestException exception) {
                 prefix(errors, draft.number, exception.getFieldErrors());
             }
@@ -142,24 +158,36 @@ public final class NodeTypeCsv {
         return rows;
     }
 
-    private static void checkHeader(List<String> header, Map<String, String> errors) {
-        if (header.size() != HEADER.size()) {
-            put(errors, "header", "Use the columns " + String.join(", ", HEADER) + ".");
-            return;
+    /** @return true when the file uses the legacy 7-column header */
+    private static boolean checkHeader(List<String> header, Map<String, String> errors) {
+        if (matchesHeader(header, HEADER)) {
+            return false;
         }
-        for (int index = 0; index < HEADER.size(); index++) {
-            String found = header.get(index) == null ? "" : header.get(index).trim().toLowerCase(Locale.ROOT);
-            if (!HEADER.get(index).equals(found)) {
-                put(errors, "header", "Use the columns " + String.join(", ", HEADER) + ".");
-                return;
-            }
+        if (matchesHeader(header, LEGACY_HEADER)) {
+            return true;
         }
+        put(errors, "header", "Use the columns " + String.join(", ", HEADER) + ".");
+        return false;
     }
 
-    private static Draft draft(int number, List<String> cells, Set<String> fileCodes, ObjectMapper json,
-            Map<String, String> errors) {
-        if (cells.size() != HEADER.size()) {
-            put(errors, "rows[" + number + "]", "This row needs " + HEADER.size() + " columns.");
+    private static boolean matchesHeader(List<String> header, List<String> expected) {
+        if (header.size() != expected.size()) {
+            return false;
+        }
+        for (int index = 0; index < expected.size(); index++) {
+            String found = header.get(index) == null ? "" : header.get(index).trim().toLowerCase(Locale.ROOT);
+            if (!expected.get(index).equals(found)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Draft draft(int number, List<String> cells, Set<String> fileCodes, boolean legacy,
+            Map<String, Long> sideIdsByName, ObjectMapper json, Map<String, String> errors) {
+        int expected = legacy ? LEGACY_HEADER.size() : HEADER.size();
+        if (cells.size() != expected) {
+            put(errors, "rows[" + number + "]", "This row needs " + expected + " columns.");
             return null;
         }
         String code = cells.get(0).trim().toUpperCase(Locale.ROOT);
@@ -197,31 +225,98 @@ public final class NodeTypeCsv {
         } else {
             root = "true".equals(rootRaw);
         }
-        List<String> parents = splitParents(cells.get(5));
-        List<Map<String, Object>> fields = readFields(number, cells.get(6), json, errors);
+        List<String> parents = splitPipe(cells.get(5));
+        List<Long> sides = List.of();
+        List<String> services = List.of();
+        List<Map<String, Object>> fields;
+        if (legacy) {
+            fields = readFields(number, cells.get(6), json, errors);
+        } else {
+            sides = readSideNames(number, cells.get(6), sideIdsByName, errors);
+            services = readServiceCodes(number, cells.get(7), errors);
+            fields = readFields(number, cells.get(8), json, errors);
+        }
         if (fields == null) {
             ok = false;
             fields = List.of();
+        }
+        if (sides == null) {
+            ok = false;
+            sides = List.of();
+        }
+        if (services == null) {
+            ok = false;
+            services = List.of();
         }
         if (!ok) {
             return null;
         }
         return new Draft(number, code, name, description.isEmpty() ? null : description, icon.isEmpty() ? null : icon,
-                root, parents, fields);
+                root, parents, sides, services, fields);
     }
 
-    private static List<String> splitParents(String raw) {
+    private static List<String> splitPipe(String raw) {
         if (raw == null || raw.isBlank()) {
             return List.of();
         }
-        List<String> parents = new ArrayList<>();
+        List<String> parts = new ArrayList<>();
         for (String part : raw.split("\\|", -1)) {
-            String code = part.trim();
-            if (!code.isEmpty()) {
-                parents.add(code);
+            String value = part.trim();
+            if (!value.isEmpty()) {
+                parts.add(value);
             }
         }
-        return parents;
+        return parts;
+    }
+
+    private static List<Long> readSideNames(int number, String raw, Map<String, Long> sideIdsByName,
+            Map<String, String> errors) {
+        List<String> names = splitPipe(raw);
+        if (names.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = new ArrayList<>();
+        boolean ok = true;
+        for (int index = 0; index < names.size(); index++) {
+            String key = names.get(index).toLowerCase(Locale.ROOT);
+            Long id = sideIdsByName.get(key);
+            if (id == null) {
+                put(errors, "rows[" + number + "].sides", "No side is named “" + names.get(index) + "”.");
+                ok = false;
+                continue;
+            }
+            if (ids.contains(id)) {
+                put(errors, "rows[" + number + "].sides", "This side is listed more than once.");
+                ok = false;
+                continue;
+            }
+            ids.add(id);
+        }
+        return ok ? ids : null;
+    }
+
+    private static List<String> readServiceCodes(int number, String raw, Map<String, String> errors) {
+        List<String> parts = splitPipe(raw);
+        if (parts.isEmpty()) {
+            return List.of();
+        }
+        List<String> services = new ArrayList<>();
+        boolean ok = true;
+        for (String part : parts) {
+            String code = part.trim().toUpperCase(Locale.ROOT);
+            if (!NodeTypeRules.FORCE_SERVICES.contains(code)) {
+                put(errors, "rows[" + number + "].services", "Use AIR, LAND, or NAVAL.");
+                ok = false;
+                continue;
+            }
+            if (services.contains(code)) {
+                put(errors, "rows[" + number + "].services", "This service is listed more than once.");
+                ok = false;
+                continue;
+            }
+            services.add(code);
+        }
+        return ok ? services : null;
     }
 
     private static List<Map<String, Object>> readFields(int number, String raw, ObjectMapper json, Map<String, String> errors) {
@@ -237,6 +332,28 @@ public final class NodeTypeCsv {
             put(errors, "rows[" + number + "].fields_json", "Attributes must be a JSON list.");
             return null;
         }
+    }
+
+    private static String joinCodes(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return "";
+        }
+        List<String> codes = new ArrayList<>();
+        for (Object item : list) {
+            if (item != null && !String.valueOf(item).isBlank()) {
+                codes.add(String.valueOf(item).trim());
+            }
+        }
+        return String.join("|", codes);
+    }
+
+    private static String joinSideNames(List<Long> sideIds, Map<Long, String> names) {
+        List<String> labels = new ArrayList<>();
+        for (Long id : sideIds) {
+            String name = names.get(id);
+            labels.add(name == null || name.isBlank() ? String.valueOf(id) : name);
+        }
+        return String.join("|", labels);
     }
 
     private static List<String> parentsOf(Map<String, Object> stored) {
@@ -272,6 +389,10 @@ public final class NodeTypeCsv {
                 key = "fields_json";
             } else if (key.startsWith("parents")) {
                 key = "parents";
+            } else if (key.startsWith("sides")) {
+                key = "sides";
+            } else if (key.startsWith("services")) {
+                key = "services";
             }
             put(errors, "rows[" + number + "]." + key, entry.getValue());
         }
@@ -339,6 +460,6 @@ public final class NodeTypeCsv {
     }
 
     private record Draft(int number, String code, String name, String description, String iconPath, boolean root,
-            List<String> parents, List<Map<String, Object>> fields) {
+            List<String> parents, List<Long> sides, List<String> services, List<Map<String, Object>> fields) {
     }
 }

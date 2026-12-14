@@ -1,12 +1,14 @@
 package com.gis.warplan.service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -17,10 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 import com.gis.warplan.domain.AppUser;
 import com.gis.warplan.domain.NodeType;
 import com.gis.warplan.domain.PlayingOrbat;
+import com.gis.warplan.domain.Side;
 import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
+import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gis.warplan.web.BadRequestException;
@@ -36,11 +40,13 @@ public class NodeTypeService {
     public static final String CODE_ALLIANCE = "ALLIANCE";
     private static final Set<String> PROTECTED = Set.of(CODE_SIDE, CODE_ALLIANCE);
     private static final int MAX_CSV_BYTES = 2_000_000;
+    private static final Pattern CODE_SLUG = Pattern.compile("[^A-Z0-9]+");
 
     private final NodeTypeRepository nodeTypes;
     private final StandardOrbatRepository standardOrbats;
     private final PlayingOrbatRepository playingOrbats;
     private final AppUserRepository users;
+    private final SideRepository sides;
     private final IconService icons;
     private final AccessService access;
     private final AuditService audit;
@@ -48,12 +54,13 @@ public class NodeTypeService {
     private final ObjectMapper json;
 
     public NodeTypeService(NodeTypeRepository nodeTypes, StandardOrbatRepository standardOrbats,
-            PlayingOrbatRepository playingOrbats, AppUserRepository users, IconService icons, AccessService access,
-            AuditService audit, ActivationService activation, ObjectMapper json) {
+            PlayingOrbatRepository playingOrbats, AppUserRepository users, SideRepository sides, IconService icons,
+            AccessService access, AuditService audit, ActivationService activation, ObjectMapper json) {
         this.nodeTypes = nodeTypes;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
         this.users = users;
+        this.sides = sides;
         this.icons = icons;
         this.access = access;
         this.audit = audit;
@@ -74,15 +81,20 @@ public class NodeTypeService {
     @Transactional
     public NodeType create(String code, String name, String description, String iconPath,
             Map<String, Object> properties) {
-        String normalized = code.trim().toUpperCase(Locale.ROOT);
+        String trimmedName = name == null ? "" : name.trim();
+        if (trimmedName.isEmpty()) {
+            throw new BadRequestException("Enter a name.", Map.of("name", "Enter a name."));
+        }
+        String normalized = code == null || code.isBlank() ? allocateCode(trimmedName) : code.trim().toUpperCase(Locale.ROOT);
         if (nodeTypes.findByCode(normalized).isPresent()) {
             throw new ConflictException("A node type with this code already exists.");
         }
-        Map<String, Object> stored = NodeTypeRules.normalize(properties, normalized, knownCodes(null));
+        Map<String, Object> incoming = preserveFields(properties, null);
+        Map<String, Object> stored = NodeTypeRules.normalize(incoming, normalized, knownCodes(null), knownSideIds());
         checkIcon(iconPath);
         NodeType type = new NodeType();
         type.setCode(normalized);
-        type.setName(name.trim());
+        type.setName(trimmedName);
         type.setDescription(blankToNull(description));
         type.setIconPath(blankToNull(iconPath));
         type.setProperties(stored);
@@ -97,24 +109,26 @@ public class NodeTypeService {
     public NodeType update(Long id, String code, String name, String description, String iconPath,
             Map<String, Object> properties) {
         NodeType type = get(id);
-        String normalized = code.trim().toUpperCase(Locale.ROOT);
-        nodeTypes.findByCode(normalized).filter(other -> !other.getId().equals(id)).ifPresent(other -> {
-            throw new ConflictException("A node type with this code already exists.");
-        });
-        if (PROTECTED.contains(type.getCode()) && !type.getCode().equals(normalized)) {
-            throw new ConflictException(type.getCode() + " cannot be renamed. ORBAT roots use this code.");
+        // Codes are stable system keys: never rename on update (auto-generated or legacy).
+        String normalized = type.getCode();
+        if (code != null && !code.isBlank() && !code.trim().equalsIgnoreCase(normalized)
+                && PROTECTED.contains(normalized)) {
+            throw new ConflictException(normalized + " cannot be renamed. ORBAT roots use this code.");
         }
-        Map<String, Object> stored = NodeTypeRules.normalize(properties, normalized, knownCodes(id));
+        String trimmedName = name == null ? "" : name.trim();
+        if (trimmedName.isEmpty()) {
+            throw new BadRequestException("Enter a name.", Map.of("name", "Enter a name."));
+        }
+        Map<String, Object> incoming = preserveFields(properties, type.getProperties());
+        Map<String, Object> stored = NodeTypeRules.normalize(incoming, normalized, knownCodes(id), knownSideIds());
+        if (NodeTypeRules.scopeNarrowed(type.getProperties(), stored)) {
+            assertScopeAllowsExistingUsages(id, stored);
+        }
         checkIcon(iconPath);
-        type.setName(name.trim());
+        type.setName(trimmedName);
         type.setDescription(blankToNull(description));
         type.setIconPath(blankToNull(iconPath));
-        String previous = type.getCode();
-        type.setCode(normalized);
         type.setProperties(stored);
-        if (!previous.equals(normalized)) {
-            retargetParentCode(previous, normalized);
-        }
         access.currentPrincipal().ifPresent(principal -> type.setUpdatedBy(principal.userId()));
         NodeType saved = nodeTypes.save(type);
         log.info("node_type.updated id={} code={}", saved.getId(), saved.getCode());
@@ -239,39 +253,6 @@ public class NodeTypeService {
         return codes;
     }
 
-    /** Other types keep working after a code rename. */
-    private void retargetParentCode(String previous, String normalized) {
-        for (NodeType other : nodeTypes.findAll()) {
-            Map<String, Object> properties = other.getProperties();
-            if (properties == null || !(properties.get("parents") instanceof List<?> parents)) {
-                continue;
-            }
-            boolean hit = false;
-            List<String> next = new ArrayList<>();
-            for (Object item : parents) {
-                String code = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
-                if (code.equals(previous)) {
-                    hit = true;
-                    code = normalized;
-                }
-                if (!code.isEmpty() && !next.contains(code)) {
-                    next.add(code);
-                }
-            }
-            if (!hit) {
-                continue;
-            }
-            Map<String, Object> copy = new LinkedHashMap<>(properties);
-            if (next.isEmpty()) {
-                copy.remove("parents");
-            } else {
-                copy.put("parents", next);
-            }
-            other.setProperties(copy);
-            nodeTypes.save(other);
-        }
-    }
-
     private void dropParentCode(String code, Long exceptId) {
         for (NodeType other : nodeTypes.findAll()) {
             if (other.getId().equals(exceptId)) {
@@ -333,7 +314,7 @@ public class NodeTypeService {
     public String exportCsv() {
         List<NodeType> rows = new ArrayList<>(nodeTypes.findAll());
         rows.sort((left, right) -> String.valueOf(left.getCode()).compareToIgnoreCase(String.valueOf(right.getCode())));
-        return NodeTypeCsv.write(rows, json);
+        return NodeTypeCsv.write(rows, json, sideNamesById());
     }
 
     /**
@@ -355,7 +336,7 @@ public class NodeTypeService {
             throw new BadRequestException("The CSV file is too large.", Map.of("file", "The file must be 2 MB or smaller."));
         }
         String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), json);
+        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), sideIdsByName(), knownSideIds(), json);
         Map<String, String> iconErrors = new LinkedHashMap<>();
         for (NodeTypeCsv.Row row : rows) {
             if (row.iconPath() == null) {
@@ -381,6 +362,9 @@ public class NodeTypeService {
                 type.setCreatedBy(actor);
                 created++;
             } else {
+                if (NodeTypeRules.scopeNarrowed(type.getProperties(), row.properties())) {
+                    assertScopeAllowsExistingUsages(type.getId(), row.properties());
+                }
                 type.setUpdatedBy(actor);
                 updated++;
             }
@@ -414,6 +398,118 @@ public class NodeTypeService {
     }
 
     public record ImportResult(int created, int updated, int deleted) {
+    }
+
+    private void assertScopeAllowsExistingUsages(Long typeId, Map<String, Object> nextProperties) {
+        Map<Long, NodeType> typeById = new HashMap<>();
+        for (NodeType type : nodeTypes.findAll()) {
+            typeById.put(type.getId(), type);
+        }
+        for (StandardOrbat orbat : standardOrbats.findAll()) {
+            assertOrbatScope(orbat.getOrbatJson(), typeId, nextProperties, typeById);
+        }
+        for (PlayingOrbat orbat : playingOrbats.findAll()) {
+            assertOrbatScope(orbat.getOrbatJson(), typeId, nextProperties, typeById);
+        }
+    }
+
+    private static void assertOrbatScope(Map<String, Object> orbatJson, Long typeId, Map<String, Object> nextProperties,
+            Map<Long, NodeType> typeById) {
+        List<Map<String, Object>> nodes = OrbatSupport.nodesOf(orbatJson);
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> node : nodes) {
+            Object id = node.get("id");
+            if (id instanceof String text && !text.isBlank()) {
+                byId.put(text, node);
+            }
+        }
+        for (Map<String, Object> node : nodes) {
+            if (!typeId.equals(OrbatSupport.asLong(node.get("nodeTypeId")))) {
+                continue;
+            }
+            Long homeSide = OrbatSupport.asLong(node.get("homeSideId"));
+            if (!NodeTypeRules.sideAllowed(nextProperties, homeSide)) {
+                throw new ConflictException(
+                        "This scope change is blocked. ORBAT nodes of this type still sit on sides outside the new side list.");
+            }
+            Object parent = node.get("parentId");
+            if (!(parent instanceof String parentId) || !byId.containsKey(parentId)) {
+                continue;
+            }
+            Map<String, Object> parentNode = byId.get(parentId);
+            NodeType parentType = typeById.get(OrbatSupport.asLong(parentNode.get("nodeTypeId")));
+            Map<String, Object> parentProps = parentType == null || parentType.getProperties() == null
+                    ? Map.of()
+                    : parentType.getProperties();
+            if (!NodeTypeRules.servicesOverlap(nextProperties, parentProps)) {
+                throw new ConflictException(
+                        "This scope change is blocked. ORBAT nodes of this type still sit under parents whose services do not overlap.");
+            }
+        }
+    }
+
+    /** Keeps stored attributes when the admin UI no longer edits them. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> preserveFields(Map<String, Object> incoming, Map<String, Object> previous) {
+        Map<String, Object> copy = incoming == null ? new LinkedHashMap<>() : new LinkedHashMap<>(incoming);
+        if (copy.containsKey("fields")) {
+            return copy;
+        }
+        if (previous != null && previous.get("fields") instanceof List<?> fields) {
+            copy.put("fields", fields);
+        } else {
+            copy.put("fields", List.of());
+        }
+        return copy;
+    }
+
+    private String allocateCode(String name) {
+        String base = CODE_SLUG.matcher(name.trim().toUpperCase(Locale.ROOT)).replaceAll("_");
+        base = base.replaceAll("^_+|_+$", "");
+        if (base.isEmpty()) {
+            base = "TYPE";
+        }
+        if (base.length() > 50) {
+            base = base.substring(0, 50).replaceAll("_+$", "");
+        }
+        if (!Character.isLetter(base.charAt(0))) {
+            base = "T_" + base;
+        }
+        String candidate = base;
+        int suffix = 2;
+        while (nodeTypes.findByCode(candidate).isPresent()) {
+            String next = base + "_" + suffix;
+            if (next.length() > 60) {
+                next = base.substring(0, Math.max(1, 60 - ("_" + suffix).length())) + "_" + suffix;
+            }
+            candidate = next;
+            suffix++;
+        }
+        return candidate;
+    }
+
+    private Set<Long> knownSideIds() {
+        Set<Long> ids = new HashSet<>();
+        for (Side side : sides.findByKind(SideService.KIND_SIDE)) {
+            ids.add(side.getId());
+        }
+        return ids;
+    }
+
+    private Map<Long, String> sideNamesById() {
+        Map<Long, String> names = new LinkedHashMap<>();
+        for (Side side : sides.findByKind(SideService.KIND_SIDE)) {
+            names.put(side.getId(), side.getName());
+        }
+        return names;
+    }
+
+    private Map<String, Long> sideIdsByName() {
+        Map<String, Long> ids = new LinkedHashMap<>();
+        for (Side side : sides.findByKind(SideService.KIND_SIDE)) {
+            ids.put(side.getName().trim().toLowerCase(Locale.ROOT), side.getId());
+        }
+        return ids;
     }
 
     private void checkIcon(String iconPath) {

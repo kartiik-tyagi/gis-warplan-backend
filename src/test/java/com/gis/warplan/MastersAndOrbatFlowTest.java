@@ -612,13 +612,18 @@ class MastersAndOrbatFlowTest {
         assertThat(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody(childCode, "Again", null)).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 
-        Map<String, Object> renamedBody = nodeTypeBody(renamedCode, "Wing", NodeTypeRulesEmpty());
+        // Codes are stable system keys: a PUT with a different code keeps the original.
+        Map<String, Object> renamedBody = nodeTypeBody(renamedCode, "Wing Renamed", NodeTypeRulesEmpty());
         ResponseEntity<Object> renamedResponse = call(admin, HttpMethod.PUT, "/api/v1/node-types/" + id(parent), renamedBody);
         assertThat(renamedResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         @SuppressWarnings("unchecked")
+        Map<String, Object> renamed = (Map<String, Object>) renamedResponse.getBody();
+        assertThat(renamed.get("code")).isEqualTo(parentCode);
+        assertThat(renamed.get("name")).isEqualTo("Wing Renamed");
+        @SuppressWarnings("unchecked")
         Map<String, Object> childAgain = (Map<String, Object>) call(admin, HttpMethod.GET, "/api/v1/node-types/" + id(child), null)
                 .getBody();
-        assertThat(((Map<?, ?>) childAgain.get("properties")).get("parents")).isEqualTo(List.of(renamedCode));
+        assertThat(((Map<?, ?>) childAgain.get("properties")).get("parents")).isEqualTo(List.of(parentCode));
 
         ResponseEntity<Object> blockedDelete = call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(parent), null);
         assertThat(blockedDelete.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);

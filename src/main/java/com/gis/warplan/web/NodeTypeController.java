@@ -100,7 +100,7 @@ public class NodeTypeController {
     }
 
     public record NodeTypeRequest(
-            @NotBlank @Size(max = 60) @Pattern(regexp = "^[A-Za-z][A-Za-z0-9_]*$") String code,
+            @Size(max = 60) @Pattern(regexp = "^$|^[A-Za-z][A-Za-z0-9_]*$") String code,
             @NotBlank @Size(max = 120) String name,
             @Size(max = 500) String description,
             @Size(max = 300) String iconPath,

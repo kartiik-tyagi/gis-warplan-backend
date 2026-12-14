@@ -59,6 +59,38 @@ class NodeTypeRulesTest {
     }
 
     @Test
+    void storesSidesAndServicesAndTreatsEmptyAsAll() {
+        Map<String, Object> incoming = new LinkedHashMap<>();
+        incoming.put("root", false);
+        incoming.put("fields", List.of());
+        incoming.put("sides", List.of(12, 34));
+        incoming.put("services", List.of("land", "NAVAL"));
+        Map<String, Object> stored = NodeTypeRules.normalize(incoming, "UNIT", KNOWN, Set.of(12L, 34L, 99L));
+        assertThat(stored.get("sides")).isEqualTo(List.of(12L, 34L));
+        assertThat(stored.get("services")).isEqualTo(List.of("LAND", "NAVAL"));
+        assertThat(NodeTypeRules.sideAllowed(stored, 12L)).isTrue();
+        assertThat(NodeTypeRules.sideAllowed(stored, 99L)).isFalse();
+        assertThat(NodeTypeRules.servicesOverlap(stored, Map.of("services", List.of("AIR")))).isFalse();
+        assertThat(NodeTypeRules.servicesOverlap(stored, Map.of())).isTrue();
+
+        Map<String, Object> open = NodeTypeRules.normalize(
+                Map.of("root", false, "fields", List.of(), "sides", List.of(), "services", List.of()), "UNIT", KNOWN,
+                Set.of(12L));
+        assertThat(open).doesNotContainKey("sides");
+        assertThat(open).doesNotContainKey("services");
+        assertThat(NodeTypeRules.sideAllowed(open, 12L)).isTrue();
+        assertThat(NodeTypeRules.scopeNarrowed(open, stored)).isTrue();
+        assertThat(NodeTypeRules.scopeNarrowed(stored, open)).isFalse();
+    }
+
+    @Test
+    void rejectsUnknownSidesAndServices() {
+        assertThat(errors(Map.of("sides", "12"), Set.of(12L))).containsEntry("properties.sides", "Sides must be a list of side ids.");
+        assertThat(errors(Map.of("sides", List.of(99)), Set.of(12L))).containsEntry("properties.sides[0]", "No side uses this id.");
+        assertThat(errors(Map.of("services", List.of("SPACE")), null)).containsEntry("properties.services[0]", "Choose AIR, LAND, or NAVAL.");
+    }
+
+    @Test
     void rejectsRulesThatWouldBreakAnOrbat() {
         assertThat(errors(Map.of("seeded", true))).containsEntry("properties.seeded", "This property is not supported.");
         assertThat(errors(Map.of("seeded", "yes"))).containsEntry("properties.seeded", "This property is not supported.");
@@ -140,8 +172,12 @@ class NodeTypeRulesTest {
     }
 
     private static Map<String, String> errors(Map<String, Object> properties) {
+        return errors(properties, null);
+    }
+
+    private static Map<String, String> errors(Map<String, Object> properties, Set<Long> knownSides) {
         try {
-            NodeTypeRules.normalize(properties, "UNIT", KNOWN);
+            NodeTypeRules.normalize(properties, "UNIT", KNOWN, knownSides);
         } catch (BadRequestException exception) {
             return exception.getFieldErrors();
         }

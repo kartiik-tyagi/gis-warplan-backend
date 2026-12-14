@@ -110,7 +110,30 @@ public class OrbatSupport {
             com.gis.warplan.domain.NodeType type = typeById.get(asLong(node.get("nodeTypeId")));
             Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
             checkParent(node, type, properties, byId, typeById);
+            checkScope(node, type, properties, byId, typeById);
             checkFields(node, properties);
+        }
+    }
+
+    /** Side membership and service overlap with the parent type (empty = all). */
+    private static void checkScope(Map<String, Object> node, com.gis.warplan.domain.NodeType type,
+            Map<String, Object> properties, Map<String, Map<String, Object>> byId,
+            Map<Long, com.gis.warplan.domain.NodeType> typeById) {
+        Long homeSide = asLong(node.get("homeSideId"));
+        if (!NodeTypeRules.sideAllowed(properties, homeSide)) {
+            throw new BadRequestException("A " + type.getName() + " is not allowed for this side.");
+        }
+        Object parent = node.get("parentId");
+        if (!(parent instanceof String parentId) || !byId.containsKey(parentId)) {
+            return;
+        }
+        com.gis.warplan.domain.NodeType parentType = typeById.get(asLong(byId.get(parentId).get("nodeTypeId")));
+        Map<String, Object> parentProps = parentType == null || parentType.getProperties() == null
+                ? Map.of()
+                : parentType.getProperties();
+        if (!NodeTypeRules.servicesOverlap(properties, parentProps)) {
+            throw new BadRequestException("A " + type.getName() + " cannot sit under "
+                    + (parentType == null ? "that node" : parentType.getName()) + " for this service.");
         }
     }
 
