@@ -254,6 +254,7 @@ public class GeoServerRestClient {
         } else if (list.isTextual()) {
             out.add(list.asText());
         }
+        out.sort(String.CASE_INSENSITIVE_ORDER);
         return out;
     }
 
@@ -711,6 +712,7 @@ public class GeoServerRestClient {
                 out.add(name);
             }
         }
+        out.sort(String.CASE_INSENSITIVE_ORDER);
         return out;
     }
 

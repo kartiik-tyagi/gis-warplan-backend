@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -46,9 +47,11 @@ public class StandardOrbatService {
     private final AuditService audit;
     private final ObjectMapper objectMapper;
     private final DomainEventPublisher realtime;
+    private final ForceServiceLookup forceServices;
 
     public StandardOrbatService(StandardOrbatRepository orbats, SideRepository sides, OrbatSupport support,
-            AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime) {
+            AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime,
+            ForceServiceLookup forceServices) {
         this.orbats = orbats;
         this.sides = sides;
         this.support = support;
@@ -56,6 +59,7 @@ public class StandardOrbatService {
         this.audit = audit;
         this.objectMapper = objectMapper;
         this.realtime = realtime;
+        this.forceServices = forceServices;
     }
 
     @Transactional(readOnly = true)
@@ -132,8 +136,11 @@ public class StandardOrbatService {
      */
     @Transactional
     public StandardOrbat update(Long sideId, Map<String, Object> orbatJson, Map<String, Object> metadata, Long version) {
+        if (orbatJson != null) {
+            // Writes stay on Manage standard ORBAT (Side Apex / Administrator), not View ORBAT.
+            access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
+        }
         side(sideId);
-        // Writes stay on Manage standard ORBAT (Side Apex / Administrator), not View ORBAT.
         access.requireSideScope(sideId);
         StandardOrbat orbat = find(sideId);
         if (!Objects.equals(orbat.getVersion(), version)) {
@@ -148,6 +155,7 @@ public class StandardOrbatService {
             access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         }
         if (metadata != null) {
+            validateArsenalServices(metadata);
             requireMetadataPermissions(orbat.getMetadata(), metadata);
         }
         if (!treeChanged && metadata == null) {
@@ -232,17 +240,19 @@ public class StandardOrbatService {
         if (sameJson(oldWeapons, newWeapons) && sameJson(oldArsenal.get("categories"), newArsenal.get("categories"))) {
             return;
         }
-        // Compare by service: any change among weapons of a service needs that service permission.
-        for (String service : List.of("AIR", "LAND", "NAVAL")) {
-            List<Map<String, Object>> oldSvc = weaponsForService(oldWeapons, service);
-            List<Map<String, Object>> newSvc = weaponsForService(newWeapons, service);
+        java.util.LinkedHashSet<Long> serviceIds = new java.util.LinkedHashSet<>();
+        collectServiceIds(oldWeapons, serviceIds);
+        collectServiceIds(newWeapons, serviceIds);
+        Map<Long, String> labels = forceServices.labelsById();
+        for (Long serviceId : serviceIds) {
+            List<Map<String, Object>> oldSvc = weaponsForServiceId(oldWeapons, serviceId);
+            List<Map<String, Object>> newSvc = weaponsForServiceId(newWeapons, serviceId);
             if (!sameJson(oldSvc, newSvc)) {
-                access.requireFunctionality(switch (service) {
-                    case "AIR" -> FunctionalityCodes.MANAGE_AIR;
-                    case "LAND" -> FunctionalityCodes.MANAGE_LAND;
-                    default -> FunctionalityCodes.MANAGE_NAVAL;
-                });
+                access.requireFunctionality(ForceServiceLookup.permissionForLabel(labels.get(serviceId)));
             }
+        }
+        if (!sameJson(weaponsMissingService(oldWeapons), weaponsMissingService(newWeapons))) {
+            access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         }
         // Legacy categories blob (should be empty now) — treat as tree permission if present and changed.
         if (!sameJson(oldArsenal.get("categories"), newArsenal.get("categories"))) {
@@ -250,10 +260,47 @@ public class StandardOrbatService {
         }
     }
 
-    private static List<Map<String, Object>> weaponsForService(List<Map<String, Object>> weapons, String service) {
+    private void validateArsenalServices(Map<String, Object> metadata) {
+        Map<String, Object> arsenal = mapOf(stdOf(metadata).get("arsenal"));
+        if (arsenal.isEmpty()) {
+            return;
+        }
+        Set<Long> known = forceServices.knownIds();
+        Set<Long> active = forceServices.activeIds();
+        for (Map<String, Object> row : listOfMaps(arsenal.get("weapons"))) {
+            Long id = ForceServiceLookup.asId(row.get("service"));
+            if (id == null || !known.contains(id)) {
+                throw new BadRequestException("Each arsenal weapon needs a Force service.");
+            }
+            if (!active.contains(id)) {
+                throw new BadRequestException("Each arsenal weapon needs an active Force service.");
+            }
+        }
+    }
+
+    private static void collectServiceIds(List<Map<String, Object>> weapons, java.util.Set<Long> ids) {
+        for (Map<String, Object> row : weapons) {
+            Long id = ForceServiceLookup.asId(row.get("service"));
+            if (id != null) {
+                ids.add(id);
+            }
+        }
+    }
+
+    private static List<Map<String, Object>> weaponsForServiceId(List<Map<String, Object>> weapons, Long serviceId) {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Map<String, Object> row : weapons) {
-            if (service.equalsIgnoreCase(String.valueOf(row.getOrDefault("service", "")))) {
+            if (serviceId.equals(ForceServiceLookup.asId(row.get("service")))) {
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private static List<Map<String, Object>> weaponsMissingService(List<Map<String, Object>> weapons) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> row : weapons) {
+            if (ForceServiceLookup.asId(row.get("service")) == null) {
                 rows.add(row);
             }
         }

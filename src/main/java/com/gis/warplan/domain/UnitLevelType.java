@@ -12,8 +12,7 @@ import lombok.Setter;
 /**
  * A named unit level that a node type can adopt. Rows are reference data, managed under
  * Enum Management. {@code sides} and {@code services} scope where the level is offered:
- * an empty or null list means all sides / all services. {@code services} holds force codes
- * (AIR, LAND, NAVAL), matching node-type service scopes.
+ * an empty or null list means all sides / all services. {@code services} holds Force service ids.
  */
 @Entity
 @Table(name = "unit_level_type")
@@ -33,7 +32,7 @@ public class UnitLevelType {
     @Column(name = "sides")
     private List<Long> sides;
 
-    /** Service ids (from {@code enum_services}) this level applies to. Empty or null means all services. */
+    /** Force service ids this level applies to. Empty or null means all services. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "services")
     private List<Long> services;
@@ -41,7 +40,7 @@ public class UnitLevelType {
     @Column(name = "min_level", nullable = false)
     private Integer minLevel;
 
-    /** Optional upper bound; null when the level has no explicit ceiling. */
+    /** Shallowest allowed depth. Null means any depth down to 1 (root 0 is separate). */
     @Column(name = "max_level")
     private Integer maxLevel;
 }

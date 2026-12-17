@@ -1,5 +1,6 @@
 package com.gis.warplan.domain.enums;
 
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -9,7 +10,7 @@ import java.util.Set;
 /**
  * The fixed dropdown lists. Keys are URL identifiers. Table names stay on the entities.
  * Lists are not seeded. Values are created in Enum Management or from a dropdown.
- * Rows are always returned sorted by label, ignoring case.
+ * Lists and rows are always returned sorted by label, ignoring case.
  */
 public final class EnumCatalog {
 
@@ -33,7 +34,6 @@ public final class EnumCatalog {
             new AttrDef("longitude", "number", true));
 
     private static final List<ListDef> LISTS = List.of(
-            plain("services", "Services", EnumEntities.Service.class),
             plain("day-night", "Day / Night", EnumEntities.DayNight.class),
             plain("waypoint-achieved", "Waypoint achieved", EnumEntities.WaypointAchieved.class),
             plain("isr-payload", "ISR payload", EnumEntities.IsrPayload.class),
@@ -114,7 +114,9 @@ public final class EnumCatalog {
     }
 
     public static List<ListDef> lists() {
-        return LISTS;
+        return LISTS.stream()
+                .sorted(Comparator.comparing(ListDef::label, String.CASE_INSENSITIVE_ORDER))
+                .toList();
     }
 
     public static Optional<ListDef> find(String key) {

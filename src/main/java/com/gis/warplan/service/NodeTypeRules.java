@@ -11,11 +11,10 @@ import java.util.regex.Pattern;
 import com.gis.warplan.web.BadRequestException;
 
 /**
- * Turns a node-type properties document into the shape ORBAT already reads:
- * {@code root}, optional {@code parents}, {@code fields}, optional {@code sides},
- * and optional {@code services}.
- * An empty parent list is omitted, which means any parent. A root with no parents
- * can only sit at the top. A root that names parents may also sit under those types.
+ * Turns a node-type properties document into the shape ORBAT reads:
+ * {@code root}, optional {@code parents} (accepted on CSV; ignored for placement),
+ * {@code fields}, optional {@code sides}, optional {@code services} (Force service ids),
+ * and required {@code level} (Unit Level Type id) on API saves.
  * Empty or missing {@code sides}/{@code services} means all sides / all services.
  */
 public final class NodeTypeRules {
@@ -51,7 +50,17 @@ public final class NodeTypeRules {
      */
     public static Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Set<String> knownCodes,
             Set<Long> knownSideIds) {
+        return normalize(incoming, ownCode, knownCodes, knownSideIds, null, null, null, false);
+    }
+
+    public static Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Set<String> knownCodes,
+            Set<Long> knownSideIds, Set<Long> knownServiceIds, Set<Long> activeServiceIds, Set<Long> knownLevelIds,
+            boolean requireLevel) {
         if (incoming == null || incoming.isEmpty()) {
+            if (requireLevel) {
+                throw new BadRequestException("The node type properties are not valid.",
+                        Map.of("properties.level", "Choose a Level."));
+            }
             return defaults();
         }
         Map<String, String> errors = new LinkedHashMap<>();
@@ -64,8 +73,8 @@ public final class NodeTypeRules {
         List<String> parents = readParents(incoming.get("parents"), ownCode, knownCodes, errors);
         List<Map<String, Object>> fields = readFields(incoming.get("fields"), errors);
         List<Long> sides = readSides(incoming.get("sides"), knownSideIds, errors);
-        List<Long> services = readServices(incoming.get("services"), errors);
-        Long level = readLevel(incoming.get("level"), errors);
+        List<Long> services = readServices(incoming.get("services"), knownServiceIds, activeServiceIds, errors);
+        Long level = readLevel(incoming.get("level"), knownLevelIds, requireLevel, errors);
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type properties are not valid.", errors);
         }
@@ -109,7 +118,7 @@ public final class NodeTypeRules {
         return sides;
     }
 
-    /** Allowed service ids (from {@code enum_services}); empty means all services. */
+    /** Allowed Force service ids; empty means all services. */
     public static List<Long> servicesOf(Map<String, Object> properties) {
         if (properties == null || !(properties.get("services") instanceof List<?> list) || list.isEmpty()) {
             return List.of();
@@ -292,12 +301,13 @@ public final class NodeTypeRules {
         return sides;
     }
 
-    private static List<Long> readServices(Object raw, Map<String, String> errors) {
+    private static List<Long> readServices(Object raw, Set<Long> knownServiceIds, Set<Long> activeServiceIds,
+            Map<String, String> errors) {
         if (raw == null) {
             return List.of();
         }
         if (!(raw instanceof List<?> list)) {
-            put(errors, "properties.services", "Services must be a list of service ids.");
+            put(errors, "properties.services", "Services must be a list of Force service ids.");
             return List.of();
         }
         if (list.size() > MAX_SERVICES) {
@@ -312,6 +322,15 @@ public final class NodeTypeRules {
                 put(errors, path, "Each service must be a numeric id.");
                 continue;
             }
+            if (knownServiceIds != null && !knownServiceIds.contains(id)) {
+                put(errors, path, "No Force service uses this id.");
+                continue;
+            }
+            if (activeServiceIds != null && knownServiceIds != null && knownServiceIds.contains(id)
+                    && !activeServiceIds.contains(id)) {
+                put(errors, path, "This Force service is inactive.");
+                continue;
+            }
             if (services.contains(id)) {
                 put(errors, path, "This service is listed more than once.");
                 continue;
@@ -321,13 +340,20 @@ public final class NodeTypeRules {
         return services;
     }
 
-    private static Long readLevel(Object raw, Map<String, String> errors) {
-        if (raw == null) {
+    private static Long readLevel(Object raw, Set<Long> knownLevelIds, boolean requireLevel, Map<String, String> errors) {
+        if (raw == null || (raw instanceof String text && text.isBlank())) {
+            if (requireLevel) {
+                put(errors, "properties.level", "Choose a Level.");
+            }
             return null;
         }
         Long id = asLong(raw);
         if (id == null || id <= 0) {
             put(errors, "properties.level", "Choose a valid level.");
+            return null;
+        }
+        if (knownLevelIds != null && !knownLevelIds.contains(id)) {
+            put(errors, "properties.level", "No Unit Level Type uses this id.");
             return null;
         }
         return id;

@@ -165,6 +165,42 @@ class NodeTypeRulesTest {
     }
 
     @Test
+    void requiresALevelOnCatalogueSave() {
+        try {
+            NodeTypeRules.normalize(Map.of("root", false, "fields", List.of()), "UNIT", KNOWN, null, Set.of(2L),
+                    Set.of(2L), Set.of(9L), true);
+            throw new AssertionError("Expected a missing level to be rejected.");
+        } catch (BadRequestException exception) {
+            assertThat(exception.getFieldErrors()).containsEntry("properties.level", "Choose a Level.");
+        }
+        Map<String, Object> stored = NodeTypeRules.normalize(
+                Map.of("root", true, "fields", List.of(), "level", 9, "services", List.of(2)), "UNIT", KNOWN, null,
+                Set.of(2L), Set.of(2L), Set.of(9L), true);
+        assertThat(stored.get("level")).isEqualTo(9L);
+        assertThat(stored.get("root")).isEqualTo(true);
+    }
+
+    @Test
+    void rejectsUnknownOrInactiveForceServices() {
+        assertThat(NodeTypeRules.normalize(Map.of("services", List.of(2), "fields", List.of(), "level", 9), "UNIT",
+                KNOWN, null, Set.of(2L), Set.of(2L), Set.of(9L), true).get("services")).isEqualTo(List.of(2L));
+        try {
+            NodeTypeRules.normalize(Map.of("services", List.of(8), "fields", List.of()), "UNIT", KNOWN, null, Set.of(2L),
+                    Set.of(2L), Set.of(9L), false);
+            throw new AssertionError("Expected an unknown Force service to be rejected.");
+        } catch (BadRequestException exception) {
+            assertThat(exception.getFieldErrors()).containsEntry("properties.services[0]", "No Force service uses this id.");
+        }
+        try {
+            NodeTypeRules.normalize(Map.of("services", List.of(2), "fields", List.of()), "UNIT", KNOWN, null, Set.of(2L),
+                    Set.of(), Set.of(9L), false);
+            throw new AssertionError("Expected an inactive Force service to be rejected.");
+        } catch (BadRequestException exception) {
+            assertThat(exception.getFieldErrors()).containsEntry("properties.services[0]", "This Force service is inactive.");
+        }
+    }
+
+    @Test
     void messageStaysABadRequest() {
         assertThatThrownBy(() -> NodeTypeRules.normalize(Map.of("seeded", true), "UNIT", KNOWN))
                 .isInstanceOf(BadRequestException.class)

@@ -46,6 +46,8 @@ public class ExerciseDocumentFileService {
         if (rows.isEmpty() && legacy != null && legacy.assetId() != null) {
             rows.add(new FileView(null, legacy.displayName(), null));
         }
+        rows.sort((left, right) -> String.valueOf(left.displayName() == null ? "" : left.displayName())
+                .compareToIgnoreCase(String.valueOf(right.displayName() == null ? "" : right.displayName())));
         return rows;
     }
 

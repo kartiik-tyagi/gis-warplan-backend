@@ -24,12 +24,10 @@ import com.gis.warplan.domain.FunctionalityCodes;
 import com.gis.warplan.domain.RoleCodes;
 import com.gis.warplan.domain.RoleEntity;
 import com.gis.warplan.domain.Theme;
-import com.gis.warplan.domain.enums.EnumEntities;
 import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.FunctionalityRepository;
 import com.gis.warplan.repository.MoonPhaseRepository;
 import com.gis.warplan.repository.RoleRepository;
-import com.gis.warplan.repository.ServiceEnumRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.ThemeRepository;
 import com.gis.warplan.service.IconService;
@@ -111,14 +109,12 @@ public class DomainSeedRunner implements ApplicationRunner {
     private final PasswordEncoder passwordEncoder;
     private final IconService icons;
     private final MoonPhaseRepository moonPhases;
-    private final ServiceEnumRepository serviceEnums;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transaction;
 
     public DomainSeedRunner(ThemeRepository themes, FunctionalityRepository functionalities, RoleRepository roles,
             AppUserRepository users, SideRepository sides, PasswordEncoder passwordEncoder, IconService icons,
-            MoonPhaseRepository moonPhases, ServiceEnumRepository serviceEnums, ObjectMapper objectMapper,
-            TransactionTemplate transaction) {
+            MoonPhaseRepository moonPhases, ObjectMapper objectMapper, TransactionTemplate transaction) {
         this.themes = themes;
         this.functionalities = functionalities;
         this.roles = roles;
@@ -127,7 +123,6 @@ public class DomainSeedRunner implements ApplicationRunner {
         this.passwordEncoder = passwordEncoder;
         this.icons = icons;
         this.moonPhases = moonPhases;
-        this.serviceEnums = serviceEnums;
         this.objectMapper = objectMapper;
         this.transaction = transaction;
     }
@@ -188,28 +183,6 @@ public class DomainSeedRunner implements ApplicationRunner {
         ensureViewOrbatOnAllRoles(functionalityIds);
         seedApex(administrator);
         seedMoonPhases();
-        seedServices();
-    }
-
-    /**
-     * Seeds the force services Air / Land / Naval into {@code enum_services} if missing (matched by
-     * label, case-insensitive). Node-type and unit-level service scopes reference these by id.
-     * Operators may add or rename services under Enum Management; existing rows are left untouched.
-     */
-    private void seedServices() {
-        List<EnumEntities.Service> existing = serviceEnums.findAll();
-        for (String label : List.of("Air", "Land", "Naval")) {
-            boolean present = existing.stream()
-                    .anyMatch(row -> row.getLabel() != null && row.getLabel().trim().equalsIgnoreCase(label));
-            if (present) {
-                continue;
-            }
-            EnumEntities.Service service = new EnumEntities.Service();
-            service.setLabel(label);
-            service.setActive(true);
-            serviceEnums.save(service);
-            log.info("Seeded service {}", label);
-        }
     }
 
     /** Every role can open ORBAT read-only; manage rights stay on Side Apex / Administrator. */

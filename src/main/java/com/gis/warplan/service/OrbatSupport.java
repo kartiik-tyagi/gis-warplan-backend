@@ -11,9 +11,13 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Component;
 
+import com.gis.warplan.domain.NodeType;
+import com.gis.warplan.domain.UnitLevelType;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.repository.UnitLevelTypeRepository;
 import com.gis.warplan.web.BadRequestException;
+import com.gis.warplan.web.ConflictException;
 
 /**
  * Structure rules for {@code orbatJson}: an object with a {@code nodes} array whose items carry
@@ -33,10 +37,12 @@ public class OrbatSupport {
 
     private final NodeTypeRepository nodeTypes;
     private final SideRepository sides;
+    private final UnitLevelTypeRepository unitLevels;
 
-    public OrbatSupport(NodeTypeRepository nodeTypes, SideRepository sides) {
+    public OrbatSupport(NodeTypeRepository nodeTypes, SideRepository sides, UnitLevelTypeRepository unitLevels) {
         this.nodeTypes = nodeTypes;
         this.sides = sides;
+        this.unitLevels = unitLevels;
     }
 
     /** Validates the document and returns its nodes. */
@@ -87,8 +93,8 @@ public class OrbatSupport {
             }
         }
         rejectCycles(byId);
-        Map<Long, com.gis.warplan.domain.NodeType> typeById = new java.util.HashMap<>();
-        for (com.gis.warplan.domain.NodeType type : nodeTypes.findAllById(typeIds)) {
+        Map<Long, NodeType> typeById = new HashMap<>();
+        for (NodeType type : nodeTypes.findAllById(typeIds)) {
             typeById.put(type.getId(), type);
         }
         if (typeById.size() != typeIds.size()) {
@@ -97,78 +103,115 @@ public class OrbatSupport {
         if (sides.findAllById(sideIds).size() != sideIds.size()) {
             throw new BadRequestException("One or more homeSideId values do not exist.");
         }
-        checkCatalogue(byId, typeById);
+        checkCatalogue(byId, typeById, levelsById());
         return new ArrayList<>(byId.values());
+    }
+
+    public Map<Long, NodeType> typesById() {
+        Map<Long, NodeType> typeById = new HashMap<>();
+        for (NodeType type : nodeTypes.findAll()) {
+            typeById.put(type.getId(), type);
+        }
+        return typeById;
+    }
+
+    public Map<Long, UnitLevelType> levelsById() {
+        Map<Long, UnitLevelType> levels = new HashMap<>();
+        for (UnitLevelType row : unitLevels.findAll()) {
+            levels.put(row.getId(), row);
+        }
+        return levels;
+    }
+
+    /** Rechecks stored trees after a catalogue change. Illegal placements become a conflict. */
+    public void recheck(Map<String, Object> orbatJson, Map<Long, NodeType> typeById, Map<Long, UnitLevelType> levels) {
+        recheck(orbatJson, typeById, levels, null, false);
+    }
+
+    /**
+     * Rechecks nodes of one type. When {@code includeChildren} is true, children of those nodes are
+     * checked too, so a Force service change on the parent type still blocks a stranded child.
+     * Nodes of other types that already fail placement do not block this save.
+     */
+    public void recheck(Map<String, Object> orbatJson, Map<Long, NodeType> typeById, Map<Long, UnitLevelType> levels,
+            Long typeId, boolean includeChildren) {
+        List<Map<String, Object>> nodes = nodesOf(orbatJson);
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> node : nodes) {
+            Object id = node.get("id");
+            if (id instanceof String text && !text.isBlank()) {
+                byId.put(text, node);
+            }
+        }
+        for (Map<String, Object> node : nodes) {
+            if (typeId != null && !affected(node, typeId, includeChildren, byId)) {
+                continue;
+            }
+            NodeType type = typeById.get(asLong(node.get("nodeTypeId")));
+            if (type == null) {
+                continue;
+            }
+            Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
+            try {
+                OrbatPlacement.check(node, type, properties, byId, typeById, levels);
+            } catch (BadRequestException exception) {
+                throw new ConflictException(String.valueOf(node.get("name")) + ": " + exception.getMessage());
+            }
+        }
+    }
+
+    /** Rechecks nodes whose type uses this unit level. */
+    public void recheckLevel(Map<String, Object> orbatJson, Map<Long, NodeType> typeById, Map<Long, UnitLevelType> levels,
+            Long levelId) {
+        List<Map<String, Object>> nodes = nodesOf(orbatJson);
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Map<String, Object> node : nodes) {
+            Object id = node.get("id");
+            if (id instanceof String text && !text.isBlank()) {
+                byId.put(text, node);
+            }
+        }
+        for (Map<String, Object> node : nodes) {
+            NodeType type = typeById.get(asLong(node.get("nodeTypeId")));
+            if (type == null || !levelId.equals(NodeTypeRules.levelOf(type.getProperties()))) {
+                continue;
+            }
+            Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
+            try {
+                OrbatPlacement.check(node, type, properties, byId, typeById, levels);
+            } catch (BadRequestException exception) {
+                throw new ConflictException(String.valueOf(node.get("name")) + ": " + exception.getMessage());
+            }
+        }
+    }
+
+    private static boolean affected(Map<String, Object> node, Long typeId, boolean includeChildren,
+            Map<String, Map<String, Object>> byId) {
+        if (typeId.equals(asLong(node.get("nodeTypeId")))) {
+            return true;
+        }
+        if (!includeChildren) {
+            return false;
+        }
+        Object parentId = node.get("parentId");
+        if (!(parentId instanceof String parent) || parent.isBlank()) {
+            return false;
+        }
+        Map<String, Object> parentNode = byId.get(parent);
+        return parentNode != null && typeId.equals(asLong(parentNode.get("nodeTypeId")));
     }
 
     public Long idOf(String code) {
         return nodeTypes.findByCode(code).map(com.gis.warplan.domain.NodeType::getId).orElse(null);
     }
 
-    private static void checkCatalogue(Map<String, Map<String, Object>> byId, Map<Long, com.gis.warplan.domain.NodeType> typeById) {
+    private static void checkCatalogue(Map<String, Map<String, Object>> byId, Map<Long, NodeType> typeById,
+            Map<Long, UnitLevelType> levels) {
         for (Map<String, Object> node : byId.values()) {
-            com.gis.warplan.domain.NodeType type = typeById.get(asLong(node.get("nodeTypeId")));
+            NodeType type = typeById.get(asLong(node.get("nodeTypeId")));
             Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
-            checkParent(node, type, properties, byId, typeById);
-            checkScope(node, type, properties, byId, typeById);
+            OrbatPlacement.check(node, type, properties, byId, typeById, levels);
             checkFields(node, properties);
-        }
-    }
-
-    /** Side membership and service overlap with the parent type (empty = all). */
-    private static void checkScope(Map<String, Object> node, com.gis.warplan.domain.NodeType type,
-            Map<String, Object> properties, Map<String, Map<String, Object>> byId,
-            Map<Long, com.gis.warplan.domain.NodeType> typeById) {
-        Long homeSide = asLong(node.get("homeSideId"));
-        if (!NodeTypeRules.sideAllowed(properties, homeSide)) {
-            throw new BadRequestException("A " + type.getName() + " is not allowed for this side.");
-        }
-        Object parent = node.get("parentId");
-        if (!(parent instanceof String parentId) || !byId.containsKey(parentId)) {
-            return;
-        }
-        com.gis.warplan.domain.NodeType parentType = typeById.get(asLong(byId.get(parentId).get("nodeTypeId")));
-        Map<String, Object> parentProps = parentType == null || parentType.getProperties() == null
-                ? Map.of()
-                : parentType.getProperties();
-        if (!NodeTypeRules.servicesOverlap(properties, parentProps)) {
-            throw new BadRequestException("A " + type.getName() + " cannot sit under "
-                    + (parentType == null ? "that node" : parentType.getName()) + " for this service.");
-        }
-    }
-
-    /**
-     * A root with no parent list can only sit at the top. A root that names parents may also sit under those
-     * types. An empty parent list means any parent, the same as a missing list.
-     */
-    private static void checkParent(Map<String, Object> node, com.gis.warplan.domain.NodeType type,
-            Map<String, Object> properties, Map<String, Map<String, Object>> byId,
-            Map<Long, com.gis.warplan.domain.NodeType> typeById) {
-        boolean root = Boolean.TRUE.equals(properties.get("root"));
-        List<?> parents = properties.get("parents") instanceof List<?> list ? list : List.of();
-        boolean restricted = !parents.isEmpty();
-        Object parent = node.get("parentId");
-        if (parent == null) {
-            if (!root && restricted) {
-                throw new BadRequestException("Node " + node.get("id") + " needs a parent.");
-            }
-            return;
-        }
-        if (!(parent instanceof String parentId) || !byId.containsKey(parentId)) {
-            throw new BadRequestException("Node " + node.get("id") + " needs a parent.");
-        }
-        if (root && !restricted) {
-            throw new BadRequestException("A " + type.getName() + " can only sit at the root.");
-        }
-        if (!restricted) {
-            return;
-        }
-        com.gis.warplan.domain.NodeType parentType = typeById.get(asLong(byId.get(parentId).get("nodeTypeId")));
-        String parentCode = parentType == null ? "" : parentType.getCode();
-        boolean allowed = parents.stream().anyMatch(item -> parentCode.equals(String.valueOf(item)));
-        if (!allowed) {
-            throw new BadRequestException("A " + type.getName() + " cannot sit under "
-                    + (parentType == null ? "that node" : parentType.getName()) + ".");
         }
     }
 

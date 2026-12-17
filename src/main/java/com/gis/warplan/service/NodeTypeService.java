@@ -1,7 +1,6 @@
 package com.gis.warplan.service;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,11 +20,13 @@ import com.gis.warplan.domain.NodeType;
 import com.gis.warplan.domain.PlayingOrbat;
 import com.gis.warplan.domain.Side;
 import com.gis.warplan.domain.StandardOrbat;
+import com.gis.warplan.domain.UnitLevelType;
 import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.repository.StandardOrbatRepository;
+import com.gis.warplan.repository.UnitLevelTypeRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
@@ -47,6 +48,9 @@ public class NodeTypeService {
     private final PlayingOrbatRepository playingOrbats;
     private final AppUserRepository users;
     private final SideRepository sides;
+    private final UnitLevelTypeRepository unitLevels;
+    private final ForceServiceLookup forceServices;
+    private final OrbatSupport orbat;
     private final IconService icons;
     private final AccessService access;
     private final AuditService audit;
@@ -54,13 +58,17 @@ public class NodeTypeService {
     private final ObjectMapper json;
 
     public NodeTypeService(NodeTypeRepository nodeTypes, StandardOrbatRepository standardOrbats,
-            PlayingOrbatRepository playingOrbats, AppUserRepository users, SideRepository sides, IconService icons,
+            PlayingOrbatRepository playingOrbats, AppUserRepository users, SideRepository sides,
+            UnitLevelTypeRepository unitLevels, ForceServiceLookup forceServices, OrbatSupport orbat, IconService icons,
             AccessService access, AuditService audit, ActivationService activation, ObjectMapper json) {
         this.nodeTypes = nodeTypes;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
         this.users = users;
         this.sides = sides;
+        this.unitLevels = unitLevels;
+        this.forceServices = forceServices;
+        this.orbat = orbat;
         this.icons = icons;
         this.access = access;
         this.audit = audit;
@@ -90,7 +98,7 @@ public class NodeTypeService {
             throw new ConflictException("A node type with this code already exists.");
         }
         Map<String, Object> incoming = preserveFields(properties, null);
-        Map<String, Object> stored = NodeTypeRules.normalize(incoming, normalized, knownCodes(null), knownSideIds());
+        Map<String, Object> stored = normalize(incoming, normalized, null);
         checkIcon(iconPath);
         NodeType type = new NodeType();
         type.setCode(normalized);
@@ -120,9 +128,9 @@ public class NodeTypeService {
             throw new BadRequestException("Enter a name.", Map.of("name", "Enter a name."));
         }
         Map<String, Object> incoming = preserveFields(properties, type.getProperties());
-        Map<String, Object> stored = NodeTypeRules.normalize(incoming, normalized, knownCodes(id), knownSideIds());
-        if (NodeTypeRules.scopeNarrowed(type.getProperties(), stored)) {
-            assertScopeAllowsExistingUsages(id, stored);
+        Map<String, Object> stored = normalize(incoming, normalized, id);
+        if (placementChanged(type.getProperties(), stored)) {
+            assertPlacementAllowsExistingUsages(id, stored);
         }
         checkIcon(iconPath);
         type.setName(trimmedName);
@@ -148,11 +156,6 @@ public class NodeTypeService {
         }
         if (dropParentLinks) {
             dropParentCode(type.getCode(), id);
-        } else {
-            List<String> holders = parentHolders(type.getCode(), id);
-            if (!holders.isEmpty()) {
-                throw new ConflictException(holderMessage(holders));
-            }
         }
         detachType(id);
         nodeTypes.delete(type);
@@ -313,8 +316,8 @@ public class NodeTypeService {
     @Transactional(readOnly = true)
     public String exportCsv() {
         List<NodeType> rows = new ArrayList<>(nodeTypes.findAll());
-        rows.sort((left, right) -> String.valueOf(left.getCode()).compareToIgnoreCase(String.valueOf(right.getCode())));
-        return NodeTypeCsv.write(rows, json, sideNamesById());
+        rows.sort((left, right) -> String.valueOf(left.getName()).compareToIgnoreCase(String.valueOf(right.getName())));
+        return NodeTypeCsv.write(rows, json, sideNamesById(), forceServices.labelsById(), levelNamesById());
     }
 
     /**
@@ -336,7 +339,7 @@ public class NodeTypeService {
             throw new BadRequestException("The CSV file is too large.", Map.of("file", "The file must be 2 MB or smaller."));
         }
         String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
-        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), sideIdsByName(), knownSideIds(), json);
+        List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), csvLookups(), json);
         Map<String, String> iconErrors = new LinkedHashMap<>();
         for (NodeTypeCsv.Row row : rows) {
             if (row.iconPath() == null) {
@@ -362,8 +365,8 @@ public class NodeTypeService {
                 type.setCreatedBy(actor);
                 created++;
             } else {
-                if (NodeTypeRules.scopeNarrowed(type.getProperties(), row.properties())) {
-                    assertScopeAllowsExistingUsages(type.getId(), row.properties());
+                if (placementChanged(type.getProperties(), row.properties())) {
+                    assertPlacementAllowsExistingUsages(type.getId(), row.properties());
                 }
                 type.setUpdatedBy(actor);
                 updated++;
@@ -400,51 +403,41 @@ public class NodeTypeService {
     public record ImportResult(int created, int updated, int deleted) {
     }
 
-    private void assertScopeAllowsExistingUsages(Long typeId, Map<String, Object> nextProperties) {
-        Map<Long, NodeType> typeById = new HashMap<>();
-        for (NodeType type : nodeTypes.findAll()) {
-            typeById.put(type.getId(), type);
-        }
-        for (StandardOrbat orbat : standardOrbats.findAll()) {
-            assertOrbatScope(orbat.getOrbatJson(), typeId, nextProperties, typeById);
-        }
-        for (PlayingOrbat orbat : playingOrbats.findAll()) {
-            assertOrbatScope(orbat.getOrbatJson(), typeId, nextProperties, typeById);
-        }
+    private Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Long exceptId) {
+        return NodeTypeRules.normalize(incoming, ownCode, knownCodes(exceptId), knownSideIds(), forceServices.knownIds(),
+                forceServices.activeIds(), knownLevelIds(), true);
     }
 
-    private static void assertOrbatScope(Map<String, Object> orbatJson, Long typeId, Map<String, Object> nextProperties,
-            Map<Long, NodeType> typeById) {
-        List<Map<String, Object>> nodes = OrbatSupport.nodesOf(orbatJson);
-        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
-        for (Map<String, Object> node : nodes) {
-            Object id = node.get("id");
-            if (id instanceof String text && !text.isBlank()) {
-                byId.put(text, node);
-            }
+    private static boolean placementChanged(Map<String, Object> previous, Map<String, Object> next) {
+        if (previous == null) {
+            return true;
         }
-        for (Map<String, Object> node : nodes) {
-            if (!typeId.equals(OrbatSupport.asLong(node.get("nodeTypeId")))) {
-                continue;
-            }
-            Long homeSide = OrbatSupport.asLong(node.get("homeSideId"));
-            if (!NodeTypeRules.sideAllowed(nextProperties, homeSide)) {
-                throw new ConflictException(
-                        "This scope change is blocked. ORBAT nodes of this type still sit on sides outside the new side list.");
-            }
-            Object parent = node.get("parentId");
-            if (!(parent instanceof String parentId) || !byId.containsKey(parentId)) {
-                continue;
-            }
-            Map<String, Object> parentNode = byId.get(parentId);
-            NodeType parentType = typeById.get(OrbatSupport.asLong(parentNode.get("nodeTypeId")));
-            Map<String, Object> parentProps = parentType == null || parentType.getProperties() == null
-                    ? Map.of()
-                    : parentType.getProperties();
-            if (!NodeTypeRules.servicesOverlap(nextProperties, parentProps)) {
-                throw new ConflictException(
-                        "This scope change is blocked. ORBAT nodes of this type still sit under parents whose services do not overlap.");
-            }
+        return !java.util.Objects.equals(Boolean.TRUE.equals(previous.get("root")), Boolean.TRUE.equals(next.get("root")))
+                || !java.util.Objects.equals(NodeTypeRules.levelOf(previous), NodeTypeRules.levelOf(next))
+                || NodeTypeRules.scopeNarrowed(previous, next)
+                || !NodeTypeRules.sidesOf(previous).equals(NodeTypeRules.sidesOf(next))
+                || !NodeTypeRules.servicesOf(previous).equals(NodeTypeRules.servicesOf(next));
+    }
+
+    private void assertPlacementAllowsExistingUsages(Long typeId, Map<String, Object> nextProperties) {
+        Map<Long, NodeType> typeById = orbat.typesById();
+        NodeType current = typeById.get(typeId);
+        if (current == null) {
+            return;
+        }
+        NodeType overlay = new NodeType();
+        overlay.setId(current.getId());
+        overlay.setCode(current.getCode());
+        overlay.setName(current.getName());
+        overlay.setProperties(nextProperties);
+        typeById.put(typeId, overlay);
+        Map<Long, UnitLevelType> levels = orbat.levelsById();
+        boolean servicesChanged = !NodeTypeRules.servicesOf(current.getProperties()).equals(NodeTypeRules.servicesOf(nextProperties));
+        for (StandardOrbat row : standardOrbats.findAll()) {
+            orbat.recheck(row.getOrbatJson(), typeById, levels, typeId, servicesChanged);
+        }
+        for (PlayingOrbat row : playingOrbats.findAll()) {
+            orbat.recheck(row.getOrbatJson(), typeById, levels, typeId, servicesChanged);
         }
     }
 
@@ -510,6 +503,37 @@ public class NodeTypeService {
             ids.put(side.getName().trim().toLowerCase(Locale.ROOT), side.getId());
         }
         return ids;
+    }
+
+    private Set<Long> knownLevelIds() {
+        Set<Long> ids = new HashSet<>();
+        for (UnitLevelType row : unitLevels.findAll()) {
+            ids.add(row.getId());
+        }
+        return ids;
+    }
+
+    private Map<Long, String> levelNamesById() {
+        Map<Long, String> names = new LinkedHashMap<>();
+        for (UnitLevelType row : unitLevels.findAll()) {
+            names.put(row.getId(), row.getName());
+        }
+        return names;
+    }
+
+    private Map<String, Long> levelIdsByName() {
+        Map<String, Long> ids = new LinkedHashMap<>();
+        for (UnitLevelType row : unitLevels.findAll()) {
+            if (row.getName() != null) {
+                ids.put(row.getName().trim().toLowerCase(Locale.ROOT), row.getId());
+            }
+        }
+        return ids;
+    }
+
+    private NodeTypeCsv.Lookups csvLookups() {
+        return new NodeTypeCsv.Lookups(sideIdsByName(), knownSideIds(), forceServices.activeIdsByLabel(),
+                forceServices.knownIds(), forceServices.activeIds(), levelIdsByName(), knownLevelIds());
     }
 
     private void checkIcon(String iconPath) {

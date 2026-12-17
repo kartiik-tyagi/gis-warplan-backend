@@ -24,8 +24,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 
 import com.gis.warplan.domain.AppUser;
+import com.gis.warplan.domain.NodeType;
 import com.gis.warplan.domain.RoleCodes;
 import com.gis.warplan.repository.AppUserRepository;
+import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.RoleRepository;
 
 /** Own in-memory database so created masters do not disturb the seed assertions of other tests. */
@@ -43,6 +45,13 @@ class MastersAndOrbatFlowTest {
     private RoleRepository roles;
     @Autowired
     private PasswordEncoder passwordEncoder;
+    @Autowired
+    private NodeTypeRepository nodeTypeRows;
+
+    private Long openLevelId;
+    private Long sideLevelId;
+    private Long allianceLevelId;
+    private Long deepLevelId;
 
     @Test
     void apexLoginStillWorksAndReportsCanWork() {
@@ -94,7 +103,7 @@ class MastersAndOrbatFlowTest {
                 .isEqualTo(HttpStatus.CONFLICT);
 
         Map nodeType = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
-                Map.of("code", "BRIGADE" + suffix.toUpperCase(), "name", "Brigade", "iconPath", "circle.svg")));
+                nodeTypeBody("BRIGADE" + suffix.toUpperCase(), "Brigade", null)));
 
         // the force and its root are created together; a second create returns the same tree
         ResponseEntity<Object> createdOrbat = call(admin, HttpMethod.GET, "/api/v1/sides/" + alphaId + "/standard-orbat", null);
@@ -375,6 +384,12 @@ class MastersAndOrbatFlowTest {
         List<Map> allianceNodes = (List<Map>) ((Map) alliancePlaying.get("orbatJson")).get("nodes");
         // alliance root + bravo root + charlie root
         assertThat(allianceNodes).hasSize(3);
+        String allianceRootId = (String) allianceNodes.stream()
+                .filter(node -> node.get("parentId") == null)
+                .findFirst()
+                .orElseThrow()
+                .get("id");
+        assertThat(allianceNodes.stream().filter(node -> allianceRootId.equals(node.get("parentId"))).count()).isEqualTo(2);
         assertThat(allianceNodes.stream().map(n -> ((Number) n.get("homeSideId")).longValue()).toList())
                 .contains(bravoId, charlieId);
         assertThat(call(admin, HttpMethod.POST, orbats + "/replica", Map.of("sideId", bravoId)).getStatusCode())
@@ -575,6 +590,7 @@ class MastersAndOrbatFlowTest {
     void nodeTypePropertiesRoundTripAndOrbatRules() {
         String admin = token("APEX", "123");
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        ensureRootNodeTypes(admin);
         String parentCode = "WING" + suffix;
         String renamedCode = "WING2" + suffix;
         String childCode = "FLIGHT" + suffix;
@@ -590,6 +606,7 @@ class MastersAndOrbatFlowTest {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("root", false);
         properties.put("parents", List.of(parentCode.toLowerCase()));
+        properties.put("level", deepLevelId);
         properties.put("fields", List.of(
                 choiceField("role", "Role", true, List.of("Air Defence", "assault")),
                 choiceField("strength", "Strength", false, null)));
@@ -625,16 +642,18 @@ class MastersAndOrbatFlowTest {
                 .getBody();
         assertThat(((Map<?, ?>) childAgain.get("properties")).get("parents")).isEqualTo(List.of(parentCode));
 
-        ResponseEntity<Object> blockedDelete = call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(parent), null);
-        assertThat(blockedDelete.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(String.valueOf(((Map<?, ?>) blockedDelete.getBody()).get("message"))).contains("Flight");
+        Map<String, Object> disposable = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("HOLD" + suffix, "Holder", Map.of("root", false, "parents", List.of(parentCode), "fields", List.of()))));
+        ResponseEntity<Object> removedParentLink = call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(disposable), null);
+        assertThat(removedParentLink.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
 
         ensureRootNodeTypes(admin);
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> catalogue = (List<Map<String, Object>>) call(admin, HttpMethod.GET, "/api/v1/node-types", null)
                 .getBody();
         Map<String, Object> sideType = catalogue.stream().filter(type -> "SIDE".equals(type.get("code"))).findFirst().orElseThrow();
-        Map<String, Object> renameSide = nodeTypeBody("SIDE_RENAMED", "Side", Map.of("root", true, "parents", List.of("ALLIANCE"), "fields", List.of()));
+        Map<String, Object> renameSide = nodeTypeBody("SIDE_RENAMED", "Side",
+                Map.of("root", true, "parents", List.of("ALLIANCE"), "fields", List.of(), "level", sideLevelId));
         assertThat(call(admin, HttpMethod.PUT, "/api/v1/node-types/" + id(sideType), renameSide).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
         assertThat(call(admin, HttpMethod.DELETE, "/api/v1/node-types/" + id(sideType), null).getStatusCode())
@@ -670,15 +689,16 @@ class MastersAndOrbatFlowTest {
         flight.put("parentId", rootId);
         ResponseEntity<Object> badParent = saveOrbat(admin, sideId, nodes, version);
         assertThat(badParent.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(String.valueOf(((Map<?, ?>) badParent.getBody()).get("message"))).contains("cannot sit under");
+        assertThat(String.valueOf(((Map<?, ?>) badParent.getBody()).get("message"))).contains("can sit only at depth");
         flight.put("parentId", wingId);
 
         Map<String, Object> rootOnly = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
-                nodeTypeBody("TOP" + suffix, "Top", Map.of("root", true, "fields", List.of()))));
+                nodeTypeBody("TOP" + suffix, "Top",
+                        Map.of("root", true, "fields", List.of(), "level", allianceLevelId))));
         nodes.add(node(UUID.randomUUID().toString(), rootId, id(rootOnly), sideId, "Nested top"));
         ResponseEntity<Object> nestedRoot = saveOrbat(admin, sideId, nodes, version);
         assertThat(nestedRoot.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(String.valueOf(((Map<?, ?>) nestedRoot.getBody()).get("message"))).contains("only sit at the root");
+        assertThat(String.valueOf(((Map<?, ?>) nestedRoot.getBody()).get("message"))).contains("can sit only at depth");
         nodes.remove(nodes.size() - 1);
 
         ResponseEntity<Object> saved = saveOrbat(admin, sideId, nodes, version);
@@ -688,18 +708,19 @@ class MastersAndOrbatFlowTest {
     @Test
     void nodeTypeCsvImportUpdatesAndLeavesOtherTypes() {
         String admin = token("APEX", "123");
+        ensureRootNodeTypes(admin);
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         String code = "CSV" + suffix;
         created(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody("KEEP" + suffix, "Keep", null)));
 
-        String csv = "code,name,description,icon_path,root,parents,fields_json\n"
-                + code + ",Imported,,circle.svg,false,,[]\n";
+        String csv = "code,name,description,icon_path,root,parents,sides,services,level,fields_json\n"
+                + code + ",Imported,,circle.svg,false,,,,Open,[]\n";
         ResponseEntity<Object> imported = importCsv(admin, csv);
-        assertThat(imported.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(imported.getStatusCode()).as(String.valueOf(imported.getBody())).isEqualTo(HttpStatus.OK);
         assertThat(((Map<?, ?>) imported.getBody()).get("created")).isEqualTo(1);
 
-        String again = "code,name,description,icon_path,root,parents,fields_json\n"
-                + code + ",Renamed,,circle.svg,false,,[]\n";
+        String again = "code,name,description,icon_path,root,parents,sides,services,level,fields_json\n"
+                + code + ",Renamed,,circle.svg,false,,,,Open,[]\n";
         ResponseEntity<Object> updated = importCsv(admin, again);
         assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Map<?, ?>) updated.getBody()).get("updated")).isEqualTo(1);
@@ -719,8 +740,8 @@ class MastersAndOrbatFlowTest {
 
         String extra = "GONE" + suffix;
         created(call(admin, HttpMethod.POST, "/api/v1/node-types", nodeTypeBody(extra, "Gone", null)));
-        String replaceCsv = "code,name,description,icon_path,root,parents,fields_json\n"
-                + code + ",Kept,,circle.svg,false,,[]\n";
+        String replaceCsv = "code,name,description,icon_path,root,parents,sides,services,level,fields_json\n"
+                + code + ",Kept,,circle.svg,false,,,,Open,[]\n";
         ResponseEntity<Object> replaced = importCsv(admin, replaceCsv, true);
         assertThat(replaced.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) ((Map<?, ?>) replaced.getBody()).get("deleted")).intValue()).isGreaterThanOrEqualTo(2);
@@ -775,6 +796,126 @@ class MastersAndOrbatFlowTest {
         assertThat(unmarked.getStandardOrbatId()).isNull();
     }
 
+    @Test
+    void unitLevelsAndPlacementRulesCoverCatalogueAndTrees() {
+        String admin = token("APEX", "123");
+        ensureRootNodeTypes(admin);
+        String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+
+        ResponseEntity<Object> missingLevel = call(admin, HttpMethod.POST, "/api/v1/node-types",
+                Map.of("code", "NOLEVEL" + suffix, "name", "No level", "iconPath", "circle.svg",
+                        "properties", Map.of("root", false, "fields", List.of())));
+        assertThat(missingLevel.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(fieldErrors(missingLevel)).containsEntry("properties.level", "Choose a Level.");
+
+        ResponseEntity<Object> badBand = call(admin, HttpMethod.POST, "/api/v1/unit-level-types",
+                Map.of("name", "Inverted " + suffix, "sides", List.of(), "services", List.of(),
+                        "minLevel", 5, "maxLevel", 8));
+        assertThat(badBand.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(fieldErrors(badBand)).containsEntry("maxLevel", "Maximum level must be at most the minimum level.");
+
+        ResponseEntity<Object> negative = call(admin, HttpMethod.POST, "/api/v1/unit-level-types",
+                Map.of("name", "Neg " + suffix, "sides", List.of(), "services", List.of(), "minLevel", -1));
+        assertThat(negative.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        Long open = ensureLevel(admin, "Span " + suffix, 88, null);
+        Long shallow = ensureLevel(admin, "Shallow " + suffix, 10, 5);
+        Long tight = ensureLevel(admin, "Tight " + suffix, 2, 1);
+        Map<String, Object> span = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("SPAN" + suffix, "Span", Map.of("root", false, "fields", List.of(), "level", open))));
+        Map<String, Object> high = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("HIGH" + suffix, "High", Map.of("root", false, "fields", List.of(), "level", shallow))));
+        Map<String, Object> tightType = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("TIGHT" + suffix, "Tight", Map.of("root", false, "fields", List.of(), "level", tight))));
+
+        Map<String, Object> side = created(call(admin, HttpMethod.POST, "/api/v1/sides", force(admin, "Depth " + suffix)));
+        Long sideId = id(side);
+        Map<String, Object> orbat = (Map<String, Object>) call(admin, HttpMethod.GET,
+                "/api/v1/sides/" + sideId + "/standard-orbat", null).getBody();
+        List<Map<String, Object>> nodes = new ArrayList<>(
+                (List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        String rootId = (String) nodes.get(0).get("id");
+        long version = ((Number) orbat.get("version")).longValue();
+        String spanId = UUID.randomUUID().toString();
+        nodes.add(node(spanId, rootId, id(span), sideId, "Span"));
+        assertThat(saveOrbat(admin, sideId, nodes, version).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        orbat = (Map<String, Object>) call(admin, HttpMethod.GET, "/api/v1/sides/" + sideId + "/standard-orbat", null)
+                .getBody();
+        version = ((Number) orbat.get("version")).longValue();
+        nodes = new ArrayList<>((List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        nodes.add(node(UUID.randomUUID().toString(), rootId, id(high), sideId, "Too shallow"));
+        ResponseEntity<Object> tooShallow = saveOrbat(admin, sideId, nodes, version);
+        assertThat(tooShallow.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(String.valueOf(((Map<?, ?>) tooShallow.getBody()).get("message"))).contains("can sit only at depth");
+
+        String leafId = UUID.randomUUID().toString();
+        nodes = new ArrayList<>((List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        nodes.add(node(leafId, spanId, id(tightType), sideId, "Leaf"));
+        assertThat(saveOrbat(admin, sideId, nodes, version).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        orbat = (Map<String, Object>) call(admin, HttpMethod.GET, "/api/v1/sides/" + sideId + "/standard-orbat", null)
+                .getBody();
+        version = ((Number) orbat.get("version")).longValue();
+        nodes = new ArrayList<>((List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        String otherId = UUID.randomUUID().toString();
+        nodes.add(node(otherId, rootId, id(span), sideId, "Other"));
+        for (Map<String, Object> row : nodes) {
+            if (spanId.equals(row.get("id"))) {
+                row.put("parentId", otherId);
+            }
+        }
+        ResponseEntity<Object> subtree = saveOrbat(admin, sideId, nodes, version);
+        assertThat(subtree.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(String.valueOf(((Map<?, ?>) subtree.getBody()).get("message"))).contains("Tight");
+
+        ResponseEntity<Object> levelChange = call(admin, HttpMethod.PUT, "/api/v1/node-types/" + id(span),
+                nodeTypeBody("SPAN" + suffix, "Span", Map.of("root", false, "fields", List.of(), "level", shallow)));
+        assertThat(levelChange.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(String.valueOf(((Map<?, ?>) levelChange.getBody()).get("message"))).contains("Span");
+
+        Long airId = forceServiceId(admin, "Air");
+        Long landId = forceServiceId(admin, "Land");
+        Map<String, Object> airType = created(call(admin, HttpMethod.POST, "/api/v1/node-types",
+                nodeTypeBody("AIRU" + suffix, "Air unit",
+                        Map.of("root", false, "fields", List.of(), "level", open, "services", List.of(airId)))));
+        orbat = (Map<String, Object>) call(admin, HttpMethod.GET, "/api/v1/sides/" + sideId + "/standard-orbat", null)
+                .getBody();
+        version = ((Number) orbat.get("version")).longValue();
+        nodes = new ArrayList<>((List<Map<String, Object>>) ((Map<?, ?>) orbat.get("orbatJson")).get("nodes"));
+        nodes.add(node(UUID.randomUUID().toString(), rootId, id(airType), sideId, "Air node"));
+        ResponseEntity<Object> airSaved = saveOrbat(admin, sideId, nodes, version);
+        assertThat(airSaved.getStatusCode()).as(String.valueOf(airSaved.getBody())).isEqualTo(HttpStatus.OK);
+        ResponseEntity<Object> sideService = call(admin, HttpMethod.PUT, "/api/v1/node-types/" + catalogueId(admin, "SIDE"),
+                nodeTypeBody("SIDE", "Side", Map.of("root", true, "parents", List.of("ALLIANCE"), "fields", List.of(),
+                        "level", sideLevelId, "services", List.of(landId))));
+        assertThat(sideService.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(String.valueOf(((Map<?, ?>) sideService.getBody()).get("message"))).contains("Force service");
+
+        NodeType spanRow = nodeTypeRows.findById(id(span)).orElseThrow();
+        Map<String, Object> spanProperties = new LinkedHashMap<>(spanRow.getProperties());
+        spanProperties.remove("level");
+        spanRow.setProperties(spanProperties);
+        nodeTypeRows.save(spanRow);
+        ResponseEntity<Object> sideSaved = call(admin, HttpMethod.PUT, "/api/v1/node-types/" + catalogueId(admin, "SIDE"),
+                nodeTypeBody("SIDE", "Side", Map.of("root", true, "parents", List.of("ALLIANCE"), "fields", List.of(),
+                        "level", openLevelId)));
+        assertThat(sideSaved.getStatusCode()).as(String.valueOf(sideSaved.getBody())).isEqualTo(HttpStatus.OK);
+    }
+
+    private Long catalogueId(String admin, String code) {
+        List<Map<String, Object>> catalogue = (List<Map<String, Object>>) call(admin, HttpMethod.GET, "/api/v1/node-types",
+                null).getBody();
+        return id(catalogue.stream().filter(type -> code.equals(type.get("code"))).findFirst().orElseThrow());
+    }
+
+    private Long forceServiceId(String admin, String label) {
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) call(admin, HttpMethod.GET,
+                "/api/v1/enums/force-service/choices", null).getBody();
+        return id(rows.stream().filter(row -> label.equalsIgnoreCase(String.valueOf(row.get("label")))).findFirst()
+                .orElseThrow());
+    }
+
     // ---- helpers
 
     private String viewerToken(String name, String roleCode) {
@@ -803,14 +944,18 @@ class MastersAndOrbatFlowTest {
                 Map.of("orbatJson", Map.of("nodes", nodes), "version", version));
     }
 
-    private static Map<String, Object> nodeTypeBody(String code, String name, Map<String, Object> properties) {
+    private Map<String, Object> nodeTypeBody(String code, String name, Map<String, Object> properties) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);
         body.put("name", name);
         body.put("iconPath", "circle.svg");
-        if (properties != null) {
-            body.put("properties", properties);
+        Map<String, Object> stored = properties == null ? new LinkedHashMap<>() : new LinkedHashMap<>(properties);
+        stored.putIfAbsent("root", false);
+        stored.putIfAbsent("fields", List.of());
+        if (!stored.containsKey("level") && openLevelId != null) {
+            stored.put("level", openLevelId);
         }
+        body.put("properties", stored);
         return body;
     }
 
@@ -831,10 +976,11 @@ class MastersAndOrbatFlowTest {
         return (Map<String, String>) ((Map<?, ?>) response.getBody()).get("fieldErrors");
     }
 
-    private static Map<String, Object> NodeTypeRulesEmpty() {
+    private Map<String, Object> NodeTypeRulesEmpty() {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("root", false);
         properties.put("fields", List.of());
+        properties.put("level", openLevelId);
         return properties;
     }
 
@@ -885,9 +1031,15 @@ class MastersAndOrbatFlowTest {
     }
 
     private void ensureRootNodeTypes(String admin) {
+        ensureForceServices(admin);
+        openLevelId = ensureLevel(admin, "Open", 88, null);
+        sideLevelId = ensureLevel(admin, "Side", 1, 1);
+        allianceLevelId = ensureLevel(admin, "Alliance", 0, 0);
+        deepLevelId = ensureLevel(admin, "Deep", 10, 2);
         Map<String, Object> alliance = new LinkedHashMap<>();
         alliance.put("root", true);
         alliance.put("fields", List.of());
+        alliance.put("level", allianceLevelId);
         ResponseEntity<Object> allianceCreated = call(admin, HttpMethod.POST, "/api/v1/node-types",
                 nodeTypeBody("ALLIANCE", "Alliance", alliance));
         if (allianceCreated.getStatusCode() != HttpStatus.CREATED && allianceCreated.getStatusCode() != HttpStatus.CONFLICT) {
@@ -897,11 +1049,42 @@ class MastersAndOrbatFlowTest {
         side.put("root", true);
         side.put("parents", List.of("ALLIANCE"));
         side.put("fields", List.of());
+        side.put("level", sideLevelId);
         ResponseEntity<Object> sideCreated = call(admin, HttpMethod.POST, "/api/v1/node-types",
                 nodeTypeBody("SIDE", "Side", side));
         if (sideCreated.getStatusCode() != HttpStatus.CREATED && sideCreated.getStatusCode() != HttpStatus.CONFLICT) {
             assertThat(sideCreated.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         }
+    }
+
+    private void ensureForceServices(String admin) {
+        for (String label : List.of("Air", "Land", "Naval")) {
+            ResponseEntity<Object> created = call(admin, HttpMethod.POST, "/api/v1/enums/force-service",
+                    Map.of("label", label, "active", true));
+            if (created.getStatusCode() != HttpStatus.CREATED && created.getStatusCode() != HttpStatus.CONFLICT
+                    && created.getStatusCode() != HttpStatus.BAD_REQUEST) {
+                assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Long ensureLevel(String admin, String name, int min, Integer max) {
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) call(admin, HttpMethod.GET, "/api/v1/unit-level-types", null)
+                .getBody();
+        for (Map<String, Object> row : rows) {
+            if (name.equalsIgnoreCase(String.valueOf(row.get("name")))) {
+                return ((Number) row.get("id")).longValue();
+            }
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("sides", List.of());
+        body.put("services", List.of());
+        body.put("minLevel", min);
+        body.put("maxLevel", max);
+        Map<String, Object> created = created(call(admin, HttpMethod.POST, "/api/v1/unit-level-types", body));
+        return id(created);
     }
 
     private ResponseEntity<Object> importCsv(String token, String csv) {

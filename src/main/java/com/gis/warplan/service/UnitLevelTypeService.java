@@ -12,23 +12,47 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.gis.warplan.domain.NodeType;
+import com.gis.warplan.domain.PlayingOrbat;
+import com.gis.warplan.domain.Side;
+import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.domain.UnitLevelType;
+import com.gis.warplan.repository.NodeTypeRepository;
+import com.gis.warplan.repository.PlayingOrbatRepository;
+import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.UnitLevelTypeRepository;
 import com.gis.warplan.web.BadRequestException;
+import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
 
 /**
  * Reads unit level types. Rows are reference data filled under Enum Management.
  * Filtering follows the node-type convention: an empty scope on either the row or the
  * request means all, so a level with no sides/services is offered everywhere.
+ * Min is the deepest allowed depth; max is the shallowest. Max is optional.
  */
 @Service
 public class UnitLevelTypeService {
 
     private final UnitLevelTypeRepository repository;
+    private final NodeTypeRepository nodeTypes;
+    private final SideRepository sides;
+    private final ForceServiceLookup forceServices;
+    private final StandardOrbatRepository standardOrbats;
+    private final PlayingOrbatRepository playingOrbats;
+    private final OrbatSupport orbat;
 
-    public UnitLevelTypeService(UnitLevelTypeRepository repository) {
+    public UnitLevelTypeService(UnitLevelTypeRepository repository, NodeTypeRepository nodeTypes, SideRepository sides,
+            ForceServiceLookup forceServices, StandardOrbatRepository standardOrbats,
+            PlayingOrbatRepository playingOrbats, OrbatSupport orbat) {
         this.repository = repository;
+        this.nodeTypes = nodeTypes;
+        this.sides = sides;
+        this.forceServices = forceServices;
+        this.standardOrbats = standardOrbats;
+        this.playingOrbats = playingOrbats;
+        this.orbat = orbat;
     }
 
     @Transactional(readOnly = true)
@@ -44,7 +68,7 @@ public class UnitLevelTypeService {
     @Transactional
     public UnitLevelType create(String name, List<Long> sides, List<Long> services, Integer minLevel, Integer maxLevel) {
         UnitLevelType row = new UnitLevelType();
-        apply(row, name, sides, services, minLevel, maxLevel);
+        apply(row, name, sides, services, minLevel, maxLevel, null);
         return repository.save(row);
     }
 
@@ -52,33 +76,53 @@ public class UnitLevelTypeService {
     public UnitLevelType update(Long id, String name, List<Long> sides, List<Long> services, Integer minLevel,
             Integer maxLevel) {
         UnitLevelType row = get(id);
-        apply(row, name, sides, services, minLevel, maxLevel);
-        return repository.save(row);
+        apply(row, name, sides, services, minLevel, maxLevel, id);
+        UnitLevelType saved = repository.save(row);
+        recheckPlacements(saved);
+        return saved;
     }
 
     @Transactional
     public void delete(Long id) {
-        repository.delete(get(id));
+        UnitLevelType row = get(id);
+        List<String> holders = typesUsing(id);
+        if (!holders.isEmpty()) {
+            throw new ConflictException(holders.get(0) + (holders.size() == 1 ? " still uses this level."
+                    : " and others still use this level.") + " Change those node types first.");
+        }
+        repository.delete(row);
     }
 
-    /** Validates and writes the editable fields. Empty sides/services mean all; max level is optional. */
-    private static void apply(UnitLevelType row, String name, List<Long> sides, List<Long> services, Integer minLevel,
-            Integer maxLevel) {
+    private void apply(UnitLevelType row, String name, List<Long> sides, List<Long> services, Integer minLevel,
+            Integer maxLevel, Long exceptId) {
         Map<String, String> errors = new LinkedHashMap<>();
         String trimmedName = name == null ? "" : name.trim();
         if (trimmedName.isEmpty()) {
             errors.put("name", "Enter a name.");
         } else if (trimmedName.length() > 120) {
             errors.put("name", "Name must be 120 characters or fewer.");
+        } else {
+            repository.findByNameIgnoreCase(trimmedName).ifPresent(existing -> {
+                if (exceptId == null || !exceptId.equals(existing.getId())) {
+                    errors.put("name", "A unit level type with this name already exists.");
+                }
+            });
         }
         if (minLevel == null) {
             errors.put("minLevel", "Enter a minimum level.");
+        } else if (minLevel < 0) {
+            errors.put("minLevel", "Minimum level cannot be negative.");
         }
-        if (maxLevel != null && minLevel != null && maxLevel < minLevel) {
-            errors.put("maxLevel", "Maximum level must be at least the minimum level.");
+        if (maxLevel != null) {
+            if (maxLevel < 0) {
+                errors.put("maxLevel", "Maximum level cannot be negative.");
+            } else if (minLevel != null && maxLevel > minLevel) {
+                errors.put("maxLevel", "Maximum level must be at most the minimum level.");
+            }
         }
-        List<Long> cleanSides = normalizeIdList(sides, "sides", errors);
-        List<Long> cleanServices = normalizeIdList(services, "services", errors);
+        List<Long> cleanSides = normalizeIdList(sides, "sides", errors, knownSideIds(), null);
+        List<Long> cleanServices = normalizeIdList(services, "services", errors, forceServices.knownIds(),
+                forceServices.activeIds());
         if (!errors.isEmpty()) {
             throw new BadRequestException("The unit level type is not valid.", errors);
         }
@@ -89,7 +133,8 @@ public class UnitLevelTypeService {
         row.setMaxLevel(maxLevel);
     }
 
-    private static List<Long> normalizeIdList(List<Long> values, String field, Map<String, String> errors) {
+    private List<Long> normalizeIdList(List<Long> values, String field, Map<String, String> errors, Set<Long> known,
+            Set<Long> active) {
         List<Long> out = new ArrayList<>();
         if (values == null) {
             return out;
@@ -100,11 +145,60 @@ public class UnitLevelTypeService {
                 errors.put(field + "[" + index + "]", "Each " + field + " entry must be a positive id.");
                 continue;
             }
+            if (known != null && !known.contains(id)) {
+                errors.put(field + "[" + index + "]",
+                        "services".equals(field) ? "No Force service uses this id." : "No side uses this id.");
+                continue;
+            }
+            if (active != null && known != null && known.contains(id) && !active.contains(id)) {
+                errors.put(field + "[" + index + "]", "This Force service is inactive.");
+                continue;
+            }
             if (!out.contains(id)) {
                 out.add(id);
             }
         }
         return out;
+    }
+
+    private void recheckPlacements(UnitLevelType saved) {
+        Map<Long, NodeType> typeById = orbat.typesById();
+        Map<Long, UnitLevelType> levels = orbat.levelsById();
+        levels.put(saved.getId(), saved);
+        boolean used = false;
+        for (NodeType type : typeById.values()) {
+            if (saved.getId().equals(NodeTypeRules.levelOf(type.getProperties()))) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            return;
+        }
+        for (StandardOrbat row : standardOrbats.findAll()) {
+            orbat.recheckLevel(row.getOrbatJson(), typeById, levels, saved.getId());
+        }
+        for (PlayingOrbat row : playingOrbats.findAll()) {
+            orbat.recheckLevel(row.getOrbatJson(), typeById, levels, saved.getId());
+        }
+    }
+
+    private List<String> typesUsing(Long levelId) {
+        List<String> names = new ArrayList<>();
+        for (NodeType type : nodeTypes.findAll()) {
+            if (levelId.equals(NodeTypeRules.levelOf(type.getProperties()))) {
+                names.add(type.getName());
+            }
+        }
+        return names;
+    }
+
+    private Set<Long> knownSideIds() {
+        Set<Long> ids = new HashSet<>();
+        for (Side side : sides.findByKind(SideService.KIND_SIDE)) {
+            ids.add(side.getId());
+        }
+        return ids;
     }
 
     /** Levels whose side and service scopes overlap the selection. Empty scope on either side = all. */
