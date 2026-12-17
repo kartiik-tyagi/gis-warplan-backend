@@ -74,7 +74,10 @@ public class IconController {
     @PostMapping(value = "/draw", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Map<String, Object>> draw(@Valid @RequestBody DrawRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_ICONS);
-        StoredIcon stored = icons.draw(request.directory(), request.name(), request.svg());
+        AssetService.Destination destination = request.sideId() != null && !Boolean.TRUE.equals(request.shared())
+                ? AssetService.Destination.side(request.sideId())
+                : AssetService.Destination.sharedArea();
+        StoredIcon stored = icons.draw(request.directory(), request.name(), request.svg(), destination);
         rememberLabel(stored.path(), request.label());
         audit.record("DRAW", "Icon", null, "Icon drawn " + stored.path(), Map.of("path", stored.path()));
         return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("path", stored.path(), "size", stored.size()));
@@ -99,6 +102,8 @@ public class IconController {
             @NotBlank @Size(max = 100) String name,
             @Size(max = 300) String directory,
             @Size(max = 120) String label,
+            Long sideId,
+            Boolean shared,
             @NotBlank @Size(max = 524288) String svg) {
     }
 

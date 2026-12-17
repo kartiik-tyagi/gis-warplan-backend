@@ -11,9 +11,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import com.gis.warplan.domain.CoscInstruction;
 import com.gis.warplan.domain.ExerciseDocumentFile;
 import com.gis.warplan.domain.ExerciseDocumentOwnerType;
+import com.gis.warplan.domain.NationalMilitaryAim;
+import com.gis.warplan.domain.RmExecutiveDirective;
+import com.gis.warplan.domain.TheatreInstruction;
+import com.gis.warplan.repository.CoscInstructionRepository;
 import com.gis.warplan.repository.ExerciseDocumentFileRepository;
+import com.gis.warplan.repository.NationalMilitaryAimRepository;
+import com.gis.warplan.repository.RmExecutiveDirectiveRepository;
+import com.gis.warplan.repository.TheatreInstructionRepository;
 import com.gis.warplan.service.ExerciseDocumentAttachment.AttachmentContent;
 import com.gis.warplan.service.ExerciseDocumentAttachment.StoredAttachment;
 import com.gis.warplan.web.ForbiddenException;
@@ -28,13 +36,22 @@ public class ExerciseDocumentFileService {
     private final ExerciseDocumentAttachment attachment;
     private final AccessService access;
     private final AuditService audit;
+    private final RmExecutiveDirectiveRepository directives;
+    private final NationalMilitaryAimRepository aims;
+    private final CoscInstructionRepository cosc;
+    private final TheatreInstructionRepository theatres;
 
     public ExerciseDocumentFileService(ExerciseDocumentFileRepository files, ExerciseDocumentAttachment attachment,
-            AccessService access, AuditService audit) {
+            AccessService access, AuditService audit, RmExecutiveDirectiveRepository directives,
+            NationalMilitaryAimRepository aims, CoscInstructionRepository cosc, TheatreInstructionRepository theatres) {
         this.files = files;
         this.attachment = attachment;
         this.access = access;
         this.audit = audit;
+        this.directives = directives;
+        this.aims = aims;
+        this.cosc = cosc;
+        this.theatres = theatres;
     }
 
     @Transactional(readOnly = true)
@@ -58,7 +75,7 @@ public class ExerciseDocumentFileService {
                 && files.countByOwnerTypeAndOwnerId(ownerType, ownerId) == 0) {
             migrateLegacy(ownerType, ownerId, legacy);
         }
-        StoredAttachment stored = attachment.store(upload, null);
+        StoredAttachment stored = attachment.store(upload, null, destination(ownerType, ownerId));
         ExerciseDocumentFile row = new ExerciseDocumentFile();
         row.setOwnerType(ownerType);
         row.setOwnerId(ownerId);
@@ -128,6 +145,20 @@ public class ExerciseDocumentFileService {
         row.setDisplayName(legacy.displayName() == null ? "attachment" : legacy.displayName());
         files.save(row);
         log.info("exercise_file.legacy_migrated type={} ownerId={}", ownerType, ownerId);
+    }
+
+    private AssetService.Destination destination(ExerciseDocumentOwnerType ownerType, Long ownerId) {
+        Long sideId = switch (ownerType) {
+            case SCENARIO -> null;
+            case RM_DIRECTIVE -> directives.findById(ownerId).map(RmExecutiveDirective::getSideId).orElse(null);
+            case NATIONAL_AIM -> aims.findById(ownerId).map(NationalMilitaryAim::getSideId).orElse(null);
+            case COSC_INSTRUCTION -> cosc.findById(ownerId).map(CoscInstruction::getSideId).orElse(null);
+            case THEATRE_INSTRUCTION -> theatres.findById(ownerId).map(TheatreInstruction::getSideId).orElse(null);
+        };
+        if (sideId == null) {
+            return AssetService.Destination.sharedArea();
+        }
+        return AssetService.Destination.side(sideId);
     }
 
     public record FileView(Long id, String displayName, java.time.Instant createdAt) {

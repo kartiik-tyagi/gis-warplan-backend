@@ -214,7 +214,7 @@ public class DomainSeedRunner implements ApplicationRunner {
                 continue;
             }
             String icon = existing.getIcon();
-            if (icon == null || icon.isBlank() || icon.startsWith("<")) {
+            if (icon == null || icon.isBlank() || icon.startsWith("<") || !icon.contains("/")) {
                 existing.setIcon(phase.getIcon());
                 moonPhases.save(existing);
                 log.info("Pointed moon phase {} at icon {}", phase.getCode(), phase.getIcon());

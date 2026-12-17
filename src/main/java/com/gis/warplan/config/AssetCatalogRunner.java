@@ -14,7 +14,7 @@ import com.gis.warplan.service.AssetManagementService;
 import com.gis.warplan.service.AssetService;
 import com.gis.warplan.service.ScenarioAttachmentService;
 
-/** Registers files that already exist, then fills empty application pictures from the seed. */
+/** Creates Shared and side folders, registers files in the new layout, then fills empty application pictures. */
 @Component
 @Order(100)
 public class AssetCatalogRunner implements ApplicationRunner {
@@ -35,15 +35,16 @@ public class AssetCatalogRunner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         try {
             Map<String, String> labels = settings.flattenLabels();
-            assets.importLooseIcons(labels);
-            assets.labelIfBlank("moon-new.svg", "New moon");
-            assets.labelIfBlank("moon-waxing-crescent.svg", "Waxing crescent");
-            assets.labelIfBlank("moon-first-quarter.svg", "First quarter");
-            assets.labelIfBlank("moon-waxing-gibbous.svg", "Waxing gibbous");
-            assets.labelIfBlank("moon-full.svg", "Full moon");
-            assets.labelIfBlank("moon-waning-gibbous.svg", "Waning gibbous");
-            assets.labelIfBlank("moon-last-quarter.svg", "Last quarter");
-            assets.labelIfBlank("moon-waning-crescent.svg", "Waning crescent");
+            assets.ensureLayout();
+            assets.scanCatalog(labels);
+            assets.labelIfBlank("Shared/Symbols/moon-new.svg", "New moon");
+            assets.labelIfBlank("Shared/Symbols/moon-waxing-crescent.svg", "Waxing crescent");
+            assets.labelIfBlank("Shared/Symbols/moon-first-quarter.svg", "First quarter");
+            assets.labelIfBlank("Shared/Symbols/moon-waxing-gibbous.svg", "Waxing gibbous");
+            assets.labelIfBlank("Shared/Symbols/moon-full.svg", "Full moon");
+            assets.labelIfBlank("Shared/Symbols/moon-waning-gibbous.svg", "Waning gibbous");
+            assets.labelIfBlank("Shared/Symbols/moon-last-quarter.svg", "Last quarter");
+            assets.labelIfBlank("Shared/Symbols/moon-waning-crescent.svg", "Waning crescent");
             assets.ensureSeedSlot(ApplicationSlot.LOGO, "/seed/application/logo.svg", "logo.svg");
             assets.ensureSeedSlot(ApplicationSlot.FAVICON, "/seed/application/favicon.svg", "favicon.svg");
             assets.ensureSeedSlot(ApplicationSlot.LOGIN_BACKGROUND, "/seed/application/login-background.svg", "login-background.svg");

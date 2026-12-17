@@ -60,6 +60,7 @@ public class SchemaColumnEnsureRunner implements ApplicationRunner {
             statement.executeUpdate("ALTER TABLE publish_job ADD COLUMN IF NOT EXISTS lat_maxy double precision");
             statement.executeUpdate(
                     "ALTER TABLE publish_job_item ADD COLUMN IF NOT EXISTS result_note varchar(500)");
+            statement.executeUpdate("ALTER TABLE side ADD COLUMN IF NOT EXISTS asset_folder varchar(120)");
             log.info("Ensured publish bounding-box columns exist");
         }
     }

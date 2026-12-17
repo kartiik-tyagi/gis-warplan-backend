@@ -94,9 +94,9 @@ public class AssetManagementService {
     @Transactional
     public AssetManagement updateLimits(Long iconMaxBytes, Long imageMaxBytes, Long documentMaxBytes) {
         AssetManagement row = loadForUpdate();
-        row.setIconMaxBytes(checkLimit(iconMaxBytes, "Icon"));
+        row.setIconMaxBytes(checkLimit(iconMaxBytes, "Symbol"));
         row.setImageMaxBytes(checkLimit(imageMaxBytes, "Image"));
-        row.setDocumentMaxBytes(checkLimit(documentMaxBytes, "Document"));
+        row.setDocumentMaxBytes(checkLimit(documentMaxBytes, "File"));
         stamp(row);
         AssetManagement saved = repository.save(row);
         log.info("asset.limits_updated icon={} image={} document={}", saved.getIconMaxBytes(), saved.getImageMaxBytes(),
@@ -237,13 +237,13 @@ public class AssetManagementService {
             value = value.substring(0, value.length() - 1);
         }
         if (value.isEmpty()) {
-            throw new BadRequestException("The base icon folder is required.");
+            throw new BadRequestException("The base folder is required.");
         }
         if (value.length() > MAX_PATH) {
-            throw new BadRequestException("The base icon folder is too long (max " + MAX_PATH + " characters).");
+            throw new BadRequestException("The base folder is too long (max " + MAX_PATH + " characters).");
         }
         if (value.indexOf('\0') >= 0) {
-            throw new BadRequestException("The base icon folder is not a valid path.");
+            throw new BadRequestException("The base folder is not a valid path.");
         }
         return value;
     }
@@ -254,19 +254,19 @@ public class AssetManagementService {
         try {
             resolved = Paths.get(path).toAbsolutePath().normalize();
         } catch (InvalidPathException exception) {
-            throw new BadRequestException("The base icon folder is not a valid path.");
+            throw new BadRequestException("The base folder is not a valid path.");
         }
         try {
             Files.createDirectories(resolved);
         } catch (IOException exception) {
-            throw new BadRequestException("The base icon folder could not be created: " + resolved
+            throw new BadRequestException("The base folder could not be created: " + resolved
                     + " (" + exception.getMessage() + ").");
         }
         if (!Files.isDirectory(resolved)) {
-            throw new BadRequestException("The base icon folder is not a directory: " + resolved + ".");
+            throw new BadRequestException("The base folder is not a directory: " + resolved + ".");
         }
         if (!Files.isWritable(resolved)) {
-            throw new BadRequestException("The base icon folder is not writable: " + resolved + ".");
+            throw new BadRequestException("The base folder is not writable: " + resolved + ".");
         }
     }
 

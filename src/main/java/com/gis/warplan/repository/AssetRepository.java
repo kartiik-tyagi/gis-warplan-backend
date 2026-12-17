@@ -18,4 +18,6 @@ public interface AssetRepository extends JpaRepository<Asset, Long> {
     Optional<Asset> findByKindAndSlot(AssetKind kind, ApplicationSlot slot);
 
     boolean existsByStorageKey(String storageKey);
+
+    java.util.List<Asset> findByKindAndStorageKeyStartingWithOrderByOriginalNameAsc(AssetKind kind, String prefix);
 }

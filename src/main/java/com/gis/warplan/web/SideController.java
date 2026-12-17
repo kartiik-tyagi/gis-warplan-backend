@@ -103,14 +103,14 @@ public class SideController {
     }
 
     public record SideResponse(Long id, String name, String kind, Country country, String countryLabel,
-            String description, String colour, String icon, Long themeId, Long gameId, Long scenarioId,
+            String description, String colour, String icon, String assetFolder, Long themeId, Long gameId, Long scenarioId,
             Instant createdAt, Instant updatedAt) {
 
         public static SideResponse of(Side side) {
             Country country = side.getCountry();
             return new SideResponse(side.getId(), side.getName(), side.getKind(), country,
                     country == null ? null : country.label(), side.getDescription(), side.getColour(),
-                    side.getIcon(), side.getThemeId(), side.getGameId(), side.getScenarioId(),
+                    side.getIcon(), side.getAssetFolder(), side.getThemeId(), side.getGameId(), side.getScenarioId(),
                     side.getCreatedAt(), side.getUpdatedAt());
         }
     }

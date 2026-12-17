@@ -42,6 +42,13 @@ public class Side {
     @Column(length = 300)
     private String icon;
 
+    /**
+     * Stable folder name under the asset base folder. Set once for a country side and kept if the side is renamed.
+     * Null for alliances.
+     */
+    @Column(name = "asset_folder", length = 120)
+    private String assetFolder;
+
     private Long themeId;
 
     /** Owning game; required for alliance sides, null for sides. */

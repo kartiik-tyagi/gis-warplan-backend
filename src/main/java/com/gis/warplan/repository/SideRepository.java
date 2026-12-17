@@ -23,4 +23,6 @@ public interface SideRepository extends JpaRepository<Side, Long> {
     List<Side> findByThemeId(Long themeId);
 
     boolean existsByIcon(String icon);
+
+    boolean existsByAssetFolder(String assetFolder);
 }

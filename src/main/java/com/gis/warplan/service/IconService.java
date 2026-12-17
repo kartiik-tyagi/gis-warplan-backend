@@ -98,7 +98,8 @@ public class IconService {
     public void seedDefaults() {
         Path root;
         try {
-            root = root();
+            store.ensureLayout();
+            root = root().resolve("Shared").resolve("Symbols");
             ensureRoot(root);
         } catch (RuntimeException exception) {
             log.warn("icon.seed_skipped reason={}", exception.getMessage());
@@ -185,9 +186,18 @@ public class IconService {
         return stored.getStorageKey();
     }
 
+    public String upload(String directory, String originalName, byte[] content, AssetService.Destination destination) {
+        com.gis.warplan.domain.Asset stored = store.storeUpload(com.gis.warplan.domain.AssetKind.ICON, originalName, content, null, destination);
+        return stored.getStorageKey();
+    }
+
     /** Stores a drawing as a new SVG. The name may omit {@code .svg}. */
     public StoredIcon draw(String directory, String name, String svg) {
-        com.gis.warplan.domain.Asset stored = store.storeDrawing(name, svg, null);
+        return draw(directory, name, svg, AssetService.Destination.sharedArea());
+    }
+
+    public StoredIcon draw(String directory, String name, String svg, AssetService.Destination destination) {
+        com.gis.warplan.domain.Asset stored = store.storeDrawing(name, svg, null, destination);
         return new StoredIcon(stored.getStorageKey(), (int) Math.min(stored.getSizeBytes(), Integer.MAX_VALUE));
     }
 

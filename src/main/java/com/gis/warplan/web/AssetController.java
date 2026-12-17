@@ -1,6 +1,7 @@
 package com.gis.warplan.web;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -25,6 +26,9 @@ import com.gis.warplan.domain.FunctionalityCodes;
 import com.gis.warplan.service.AccessService;
 import com.gis.warplan.service.AssetService;
 import com.gis.warplan.service.AssetService.AssetContent;
+import com.gis.warplan.service.AssetService.BulkResult;
+import com.gis.warplan.service.AssetService.Destination;
+import com.gis.warplan.service.AssetService.NamedBytes;
 import com.gis.warplan.service.AuditService;
 
 import jakarta.validation.Valid;
@@ -46,29 +50,57 @@ public class AssetController {
     }
 
     @GetMapping
-    public List<AssetResponse> list(@RequestParam("kind") String kind) {
+    public List<AssetResponse> list(
+            @RequestParam("kind") String kind,
+            @RequestParam(value = "sideId", required = false) Long sideId,
+            @RequestParam(value = "shared", required = false) Boolean shared,
+            @RequestParam(value = "q", required = false) String query,
+            @RequestParam(value = "refresh", required = false) Boolean refresh) {
         access.requirePrincipal();
         AssetKind parsed = AssetKind.fromQuery(kind);
         if (parsed == null) {
-            throw new BadRequestException("Choose icons, images, or documents.");
+            throw new BadRequestException("Choose symbols, images, files, or others.");
         }
-        return assets.list(parsed).stream().map(AssetResponse::of).toList();
+        if (Boolean.TRUE.equals(refresh)) {
+            assets.scanCatalog(Map.of());
+        }
+        return assets.list(parsed, sideId, shared, query).stream().map(AssetResponse::of).toList();
     }
 
     @PostMapping(consumes = "multipart/form-data")
-    public ResponseEntity<AssetResponse> upload(
-            @RequestParam("file") MultipartFile file,
+    public ResponseEntity<?> upload(
+            @RequestParam(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "files", required = false) MultipartFile[] files,
             @RequestParam("kind") String kind,
-            @RequestParam(value = "label", required = false) String label) throws IOException {
+            @RequestParam(value = "label", required = false) String label,
+            @RequestParam(value = "sideId", required = false) Long sideId,
+            @RequestParam(value = "shared", required = false) Boolean shared) throws IOException {
         access.requireFunctionality(FunctionalityCodes.MANAGE_ICONS);
-        if (file == null) {
-            throw new BadRequestException("Choose a file to upload.");
-        }
         AssetKind parsed = AssetKind.fromQuery(kind);
-        Asset stored = assets.storeUpload(parsed, file.getOriginalFilename(), file.getBytes(), label);
-        audit.record("UPLOAD", "Asset", stored.getId(), "Asset stored " + stored.getStorageKey(),
-                Map.of("path", stored.getStorageKey(), "kind", String.valueOf(parsed)));
-        return ResponseEntity.status(HttpStatus.CREATED).body(AssetResponse.of(stored));
+        Destination destination = destination(sideId, shared);
+        List<MultipartFile> uploads = collect(file, files);
+        if (uploads.size() == 1 && (files == null || files.length == 0)) {
+            MultipartFile only = uploads.get(0);
+            Asset stored = assets.storeUpload(parsed, only.getOriginalFilename(), only.getBytes(), label, destination);
+            audit.record("UPLOAD", "Asset", stored.getId(), "Asset stored " + stored.getStorageKey(),
+                    Map.of("path", stored.getStorageKey(), "kind", String.valueOf(parsed)));
+            return ResponseEntity.status(HttpStatus.CREATED).body(AssetResponse.of(stored));
+        }
+        List<AssetResponse> stored = new ArrayList<>();
+        List<BulkFailureResponse> failed = new ArrayList<>();
+        for (MultipartFile upload : uploads) {
+            String name = upload.getOriginalFilename();
+            try {
+                Asset saved = assets.storeUpload(parsed, name, upload.getBytes(), label, destination);
+                audit.record("UPLOAD", "Asset", saved.getId(), "Asset stored " + saved.getStorageKey(),
+                        Map.of("path", saved.getStorageKey(), "kind", String.valueOf(parsed)));
+                stored.add(AssetResponse.of(saved));
+            } catch (RuntimeException exception) {
+                failed.add(new BulkFailureResponse(name == null || name.isBlank() ? "file" : name,
+                        exception.getMessage() == null ? "The file could not be stored." : exception.getMessage()));
+            }
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(new BulkResponse(stored, failed));
     }
 
     @GetMapping("/content")
@@ -125,6 +157,34 @@ public class AssetController {
         return AssetResponse.of(stored);
     }
 
+    private static Destination destination(Long sideId, Boolean shared) {
+        if (Boolean.TRUE.equals(shared)) {
+            return Destination.sharedArea();
+        }
+        if (sideId != null) {
+            return Destination.side(sideId);
+        }
+        throw new BadRequestException("Choose Shared or a side.");
+    }
+
+    private static List<MultipartFile> collect(MultipartFile file, MultipartFile[] files) {
+        List<MultipartFile> uploads = new ArrayList<>();
+        if (files != null) {
+            for (MultipartFile item : files) {
+                if (item != null && !item.isEmpty()) {
+                    uploads.add(item);
+                }
+            }
+        }
+        if (file != null && !file.isEmpty()) {
+            uploads.add(file);
+        }
+        if (uploads.isEmpty()) {
+            throw new BadRequestException("Choose a file to upload.");
+        }
+        return uploads;
+    }
+
     private static ResponseEntity<byte[]> body(AssetContent content) {
         String disposition = (content.inline() ? "inline" : "attachment") + "; filename=\"" + content.fileName() + "\"";
         return ResponseEntity.ok()
@@ -143,6 +203,17 @@ public class AssetController {
         static AssetResponse of(Asset asset) {
             return new AssetResponse(asset.getId(), asset.getKind().name().toLowerCase(), asset.getStorageKey(),
                     asset.getOriginalName(), asset.displayName(), asset.getMediaType(), asset.getSizeBytes());
+        }
+    }
+
+    public record BulkFailureResponse(String name, String message) {
+    }
+
+    public record BulkResponse(List<AssetResponse> stored, List<BulkFailureResponse> failed) {
+        static BulkResponse of(BulkResult result) {
+            return new BulkResponse(
+                    result.stored().stream().map(AssetResponse::of).toList(),
+                    result.failed().stream().map(item -> new BulkFailureResponse(item.name(), item.message())).toList());
         }
     }
 }

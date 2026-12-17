@@ -30,6 +30,11 @@ public class ExerciseDocumentAttachment {
     }
 
     public StoredAttachment store(MultipartFile file, Long previousAssetId) throws IOException {
+        return store(file, previousAssetId, AssetService.Destination.sharedArea());
+    }
+
+    public StoredAttachment store(MultipartFile file, Long previousAssetId, AssetService.Destination destination)
+            throws IOException {
         if (file == null || file.isEmpty()) {
             throw new BadRequestException("Choose a file to upload.");
         }
@@ -38,7 +43,7 @@ public class ExerciseDocumentAttachment {
         if (kind == null) {
             throw new BadRequestException("Allowed types: txt, doc, docx, pdf, jpg, png, gif, webp.");
         }
-        Asset stored = assets.storeUpload(kind, original, file.getBytes(), null);
+        Asset stored = assets.storeOwned(kind, original, file.getBytes(), destination);
         if (previousAssetId != null) {
             assets.deleteQuietly(previousAssetId);
         }

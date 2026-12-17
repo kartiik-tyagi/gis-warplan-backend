@@ -340,20 +340,6 @@ public class NodeTypeService {
         }
         String text = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
         List<NodeTypeCsv.Row> rows = NodeTypeCsv.read(text, knownCodes(null), csvLookups(), json);
-        Map<String, String> iconErrors = new LinkedHashMap<>();
-        for (NodeTypeCsv.Row row : rows) {
-            if (row.iconPath() == null) {
-                continue;
-            }
-            try {
-                icons.read(row.iconPath());
-            } catch (NotFoundException exception) {
-                iconErrors.put("rows[" + row.number() + "].icon_path", "The icon was not found.");
-            }
-        }
-        if (!iconErrors.isEmpty()) {
-            throw new BadRequestException("The node type CSV is not valid.", iconErrors);
-        }
         int created = 0;
         int updated = 0;
         Long actor = access.currentPrincipal().map(principal -> principal.userId()).orElse(null);
@@ -538,7 +524,11 @@ public class NodeTypeService {
 
     private void checkIcon(String iconPath) {
         if (iconPath != null && !iconPath.isBlank()) {
-            icons.read(iconPath);
+            try {
+                icons.read(iconPath);
+            } catch (RuntimeException ignored) {
+                // A missing symbol must not block the node type. The UI shows a placeholder.
+            }
         }
     }
 

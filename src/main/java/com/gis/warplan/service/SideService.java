@@ -44,12 +44,13 @@ public class SideService {
     private final EnumCatalogService enums;
     private final RmExecutiveDirectiveService directives;
     private final NationalMilitaryAimService aims;
+    private final AssetService assets;
 
     public SideService(SideRepository sides, StandardOrbatRepository standardOrbats,
             PlayingOrbatRepository playingOrbats, AllianceMemberRepository allianceMembers, AppUserRepository users,
             ThemeAllotmentService allotment, IconService icons, AccessService access, AuditService audit,
             StandardOrbatService standardOrbatService, EnumCatalogService enums,
-            RmExecutiveDirectiveService directives, NationalMilitaryAimService aims) {
+            RmExecutiveDirectiveService directives, NationalMilitaryAimService aims, AssetService assets) {
         this.sides = sides;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
@@ -63,6 +64,7 @@ public class SideService {
         this.enums = enums;
         this.directives = directives;
         this.aims = aims;
+        this.assets = assets;
     }
 
     @Transactional(readOnly = true)
@@ -97,6 +99,7 @@ public class SideService {
         }
         Side side = build(new Side(), KIND_SIDE, name, description, colour, icon, themeId, country);
         Side saved = sides.saveAndFlush(side);
+        assets.ensureSideFolders(saved);
         standardOrbatService.createRootIfAbsent(saved, false);
         log.info("side.created id={} name={}", saved.getId(), saved.getName());
         audit.record("CREATE", "Side", saved.getId(), "Side " + saved.getName() + " created",
@@ -193,7 +196,11 @@ public class SideService {
                 });
         allotment.requireAllottableToSide(themeId, side.getId());
         if (icon != null && !icon.isBlank()) {
-            icons.read(icon);
+            try {
+                icons.read(icon);
+            } catch (RuntimeException ignored) {
+                // A missing symbol must not block the side. The UI shows a placeholder.
+            }
         }
         side.setName(trimmed);
         side.setKind(kind);

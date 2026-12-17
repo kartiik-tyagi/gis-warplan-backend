@@ -24,4 +24,6 @@ public interface MapLayerRepository extends JpaRepository<MapLayer, Long> {
 
     @Query("select coalesce(max(l.sortOrder), 0) from MapLayer l")
     int maxSortOrder();
+
+    boolean existsByFootprintIcon(String footprintIcon);
 }

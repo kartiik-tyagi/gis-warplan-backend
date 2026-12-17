@@ -14,4 +14,6 @@ public interface MoonPhaseRepository extends JpaRepository<MoonPhase, String> {
     Optional<MoonPhase> findByCodeIgnoreCase(String code);
 
     Optional<MoonPhase> findByLabelIgnoreCase(String label);
+
+    boolean existsByIcon(String icon);
 }

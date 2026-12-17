@@ -112,11 +112,26 @@ class DomainFoundationTest {
         assertThat(tree.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(tree.getBody().toString()).contains("circle.svg");
 
-        ResponseEntity<String> content = rest.exchange("/api/v1/icons/content?path=circle.svg", HttpMethod.GET,
+        ResponseEntity<String> content = rest.exchange("/api/v1/icons/content?path=Shared/Symbols/circle.svg", HttpMethod.GET,
                 bearer(token, null), String.class);
         assertThat(content.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(content.getBody()).contains("<svg");
         assertThat(content.getBody()).contains("var(--wp-primary)");
+
+        ResponseEntity<java.util.List> listed = rest.exchange("/api/v1/assets?kind=icon&shared=true", HttpMethod.GET,
+                bearer(token, null), java.util.List.class);
+        assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(listed.getBody().toString()).contains("Shared/Symbols/");
+
+        ResponseEntity<Map> missing = rest.exchange("/api/v1/assets/content?path=Shared/Symbols/missing-symbol.svg",
+                HttpMethod.GET, bearer(token, null), Map.class);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(missing.getBody().get("message")).isEqualTo("The file was not found.");
+
+        ResponseEntity<Map> invalid = rest.exchange("/api/v1/assets/content?path=../secret.txt",
+                HttpMethod.GET, bearer(token, null), Map.class);
+        assertThat(invalid.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(invalid.getBody().get("message")).isEqualTo("The file path is not valid.");
 
         for (String path : List.of("..%2Fapplication.yml", "%2e%2e%2f%2e%2e%2fpom.xml", "a%5C..%5Cb.svg", "%2Fetc%2Fpasswd", "C:%2Fwindows%2Fwin.ini")) {
             ResponseEntity<String> attempt = rest.exchange("/api/v1/icons/content?path=" + path, HttpMethod.GET,
@@ -148,7 +163,34 @@ class DomainFoundationTest {
         String unique = "uploaded-" + java.util.UUID.randomUUID().toString().substring(0, 8) + ".svg";
         ResponseEntity<String> created = upload(admin, unique, validSvg());
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(upload(admin, unique, validSvg()).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(upload(admin, unique, validSvg()).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    }
+
+    @Test
+    void bulkUploadReportsEachFile() {
+        String admin = (String) login("APEX", "123").getBody().get("token");
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.setBearerAuth(admin);
+        MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        body.add("kind", "files");
+        body.add("shared", "true");
+        body.add("files", new ByteArrayResource("orders".getBytes()) {
+            @Override
+            public String getFilename() {
+                return "brief.txt";
+            }
+        });
+        body.add("files", new ByteArrayResource("nope".getBytes()) {
+            @Override
+            public String getFilename() {
+                return "notes.exe";
+            }
+        });
+        ResponseEntity<Map> result = rest.exchange("/api/v1/assets", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat((java.util.List<?>) result.getBody().get("stored")).isNotEmpty();
+        assertThat((java.util.List<?>) result.getBody().get("failed")).isNotEmpty();
     }
 
     @Test
@@ -173,7 +215,8 @@ class DomainFoundationTest {
         ResponseEntity<Map> created = draw(admin, name, "marks", "HQ mark", svg);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String path = (String) created.getBody().get("path");
-        assertThat(path).isEqualTo("marks/" + name + ".svg");
+        assertThat(path).startsWith("Shared/Symbols/");
+        assertThat(path).endsWith(".svg");
 
         ResponseEntity<String> content = rest.exchange("/api/v1/icons/content?path=" + path, HttpMethod.GET,
                 bearer(admin, null), String.class);
@@ -181,9 +224,10 @@ class DomainFoundationTest {
         assertThat(content.getBody()).contains("var(--wp-primary)");
         assertThat(content.getBody()).doesNotContain("<script");
 
-        ResponseEntity<Map> assets = rest.exchange("/api/v1/asset-management", HttpMethod.GET, bearer(admin, null), Map.class);
-        assertThat(((Map) assets.getBody().get("labels")).get(path)).isEqualTo("HQ mark");
-        assertThat(draw(admin, name, "marks", "HQ mark", svg).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        ResponseEntity<java.util.List> assets = rest.exchange("/api/v1/assets?kind=icon&shared=true", HttpMethod.GET, bearer(admin, null), java.util.List.class);
+        assertThat(assets.getBody().toString()).contains("HQ mark");
+        assertThat(assets.getBody().toString()).contains(path);
+        assertThat(draw(admin, name, "marks", "HQ mark", svg).getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         String evil = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
         assertThat(draw(admin, name + "-evil", "", "", evil).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);

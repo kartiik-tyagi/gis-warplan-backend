@@ -26,12 +26,16 @@ import com.gis.warplan.domain.ApplicationSlot;
 import com.gis.warplan.domain.Asset;
 import com.gis.warplan.domain.AssetKind;
 import com.gis.warplan.domain.AssetManagement;
+import com.gis.warplan.domain.Side;
 import com.gis.warplan.repository.AssetRepository;
+import com.gis.warplan.repository.MapLayerRepository;
+import com.gis.warplan.repository.MoonPhaseRepository;
 import com.gis.warplan.repository.NationalMilitaryAimRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
 import com.gis.warplan.repository.RmExecutiveDirectiveRepository;
 import com.gis.warplan.repository.ScenarioRepository;
 import com.gis.warplan.repository.SideRepository;
+import com.gis.warplan.repository.VulnerabilityRepository;
 import com.gis.warplan.web.BadRequestException;
 import com.gis.warplan.web.ConflictException;
 import com.gis.warplan.web.NotFoundException;
@@ -53,7 +57,15 @@ public class AssetService {
     private static final Set<String> ICON_EXT = Set.of("svg", "png");
     private static final Set<String> IMAGE_EXT = Set.of("png", "jpg", "jpeg", "gif", "webp");
     private static final Set<String> DOCUMENT_EXT = Set.of("txt", "doc", "docx", "pdf");
-    private static final Set<String> SKIP_DIRS = Set.of("icons", "images", "documents", "application");
+    private static final Set<String> KNOWN_EXT;
+
+    static {
+        java.util.HashSet<String> known = new java.util.HashSet<>();
+        known.addAll(ICON_EXT);
+        known.addAll(IMAGE_EXT);
+        known.addAll(DOCUMENT_EXT);
+        KNOWN_EXT = Set.copyOf(known);
+    }
 
     private final AssetRepository assets;
     private final AssetManagementService settings;
@@ -62,11 +74,15 @@ public class AssetService {
     private final ScenarioRepository scenarios;
     private final RmExecutiveDirectiveRepository directives;
     private final NationalMilitaryAimRepository aims;
+    private final VulnerabilityRepository vulnerabilities;
+    private final MoonPhaseRepository moonPhases;
+    private final MapLayerRepository mapLayers;
     private final AccessService access;
 
     public AssetService(AssetRepository assets, AssetManagementService settings, NodeTypeRepository nodeTypes,
             SideRepository sides, ScenarioRepository scenarios, RmExecutiveDirectiveRepository directives,
-            NationalMilitaryAimRepository aims, AccessService access) {
+            NationalMilitaryAimRepository aims, VulnerabilityRepository vulnerabilities, MoonPhaseRepository moonPhases,
+            MapLayerRepository mapLayers, AccessService access) {
         this.assets = assets;
         this.settings = settings;
         this.nodeTypes = nodeTypes;
@@ -74,7 +90,26 @@ public class AssetService {
         this.scenarios = scenarios;
         this.directives = directives;
         this.aims = aims;
+        this.vulnerabilities = vulnerabilities;
+        this.moonPhases = moonPhases;
+        this.mapLayers = mapLayers;
         this.access = access;
+    }
+
+    public record Destination(boolean shared, Long sideId) {
+        public static Destination sharedArea() {
+            return new Destination(true, null);
+        }
+
+        public static Destination side(Long sideId) {
+            return new Destination(false, sideId);
+        }
+    }
+
+    public record BulkResult(List<Asset> stored, List<BulkFailure> failed) {
+    }
+
+    public record BulkFailure(String name, String message) {
     }
 
     public record AssetContent(byte[] bytes, MediaType mediaType, String fileName, boolean inline) {
@@ -93,32 +128,91 @@ public class AssetService {
 
     @Transactional(readOnly = true)
     public List<Asset> list(AssetKind kind) {
+        return list(kind, null, null, null);
+    }
+
+    @Transactional
+    public List<Asset> list(AssetKind kind, Long sideId, Boolean shared, String query) {
         if (kind == null || kind == AssetKind.APPLICATION) {
-            throw new BadRequestException("Choose icons, images, or documents.");
+            throw new BadRequestException("Choose symbols, images, files, or others.");
         }
-        return assets.findByKindOrderByOriginalNameAsc(kind);
+        Set<String> sideFolders = sideFolders();
+        return assets.findByKindOrderByOriginalNameAsc(kind).stream()
+                .filter(asset -> AssetLayout.isManagedKey(asset.getStorageKey(), sideFolders))
+                .filter(asset -> matchesDestination(asset.getStorageKey(), sideId, shared, sideFolders))
+                .filter(asset -> AssetLayout.matchesQuery(query, asset.displayName(), asset.getOriginalName(),
+                        asset.getStorageKey(), asset.getLabel()))
+                .toList();
     }
 
     @Transactional
     public Asset storeUpload(AssetKind kind, String originalName, byte[] content, String label) {
+        return storeUpload(kind, originalName, content, label, Destination.sharedArea());
+    }
+
+    @Transactional
+    public Asset storeUpload(AssetKind kind, String originalName, byte[] content, String label, Destination destination) {
         if (kind == null || kind == AssetKind.APPLICATION) {
-            throw new BadRequestException("Choose icons, images, or documents.");
+            throw new BadRequestException("Choose symbols, images, files, or others.");
         }
-        Prepared prepared = prepare(kind, originalName, content, false);
-        Asset saved = writeNew(kind, null, prepared, label);
+        Destination dest = resolveDestination(destination, true);
+        Prepared prepared = prepare(kind, originalName, content, kind == AssetKind.ICON);
+        Asset saved = writeNew(kind, null, prepared, label, dest);
         log.info("asset.stored id={} kind={} bytes={}", saved.getId(), kind, saved.getSizeBytes());
+        return saved;
+    }
+
+    @Transactional
+    public BulkResult storeUploads(AssetKind kind, List<NamedBytes> files, String label, Destination destination) {
+        Destination dest = resolveDestination(destination, true);
+        List<Asset> stored = new ArrayList<>();
+        List<BulkFailure> failed = new ArrayList<>();
+        if (files == null || files.isEmpty()) {
+            throw new BadRequestException("Choose a file to upload.");
+        }
+        for (NamedBytes file : files) {
+            String name = file == null ? "" : file.name();
+            try {
+                stored.add(storeUpload(kind, name, file == null ? null : file.bytes(), label, dest));
+            } catch (RuntimeException exception) {
+                failed.add(new BulkFailure(name == null || name.isBlank() ? "file" : name,
+                        exception.getMessage() == null ? "The file could not be stored." : exception.getMessage()));
+            }
+        }
+        return new BulkResult(stored, failed);
+    }
+
+    public record NamedBytes(String name, byte[] bytes) {
+    }
+
+    /** Stores an exercise attachment in the given folder without forcing the caller's side. */
+    @Transactional
+    public Asset storeOwned(AssetKind kind, String originalName, byte[] content, Destination destination) {
+        if (kind == null || kind == AssetKind.APPLICATION) {
+            throw new BadRequestException("Choose images or files.");
+        }
+        Destination dest = resolveDestination(destination, false);
+        Prepared prepared = prepare(kind, originalName, content, false);
+        Asset saved = writeNew(kind, null, prepared, null, dest);
+        log.info("asset.owned_stored id={} kind={} bytes={}", saved.getId(), kind, saved.getSizeBytes());
         return saved;
     }
 
     /** A drawing is always a new SVG icon. The original file is never overwritten. */
     @Transactional
     public Asset storeDrawing(String name, String svg, String label) {
+        return storeDrawing(name, svg, label, Destination.sharedArea());
+    }
+
+    @Transactional
+    public Asset storeDrawing(String name, String svg, String label, Destination destination) {
         String fileName = name == null ? "" : name.trim();
         if (!fileName.toLowerCase(Locale.ROOT).endsWith(".svg")) {
             fileName = fileName + ".svg";
         }
+        Destination dest = resolveDestination(destination, true);
         Prepared prepared = prepare(AssetKind.ICON, fileName, svg == null ? null : svg.getBytes(java.nio.charset.StandardCharsets.UTF_8), true);
-        Asset saved = writeNew(AssetKind.ICON, null, prepared, label);
+        Asset saved = writeNew(AssetKind.ICON, null, prepared, label, dest);
         log.info("asset.drawn id={} bytes={}", saved.getId(), saved.getSizeBytes());
         return saved;
     }
@@ -135,11 +229,11 @@ public class AssetService {
         Prepared prepared = prepareAllowed(check, allowed, originalName, content, slot != ApplicationSlot.LOGIN_BACKGROUND);
         Asset existing = assets.findByKindAndSlot(AssetKind.APPLICATION, slot).orElse(null);
         if (existing == null) {
-            Asset created = writeNew(AssetKind.APPLICATION, slot, prepared, null);
+            Asset created = writeNew(AssetKind.APPLICATION, slot, prepared, null, Destination.sharedArea());
             log.info("asset.application_stored slot={} id={}", slot, created.getId());
             return created;
         }
-        String key = storageKey(AssetKind.APPLICATION, existing.getId(), prepared.extension());
+        String key = storageKey(AssetKind.APPLICATION, existing.getId(), prepared.extension(), Destination.sharedArea());
         Path file = resolveKey(key);
         try {
             Files.createDirectories(file.getParent());
@@ -164,11 +258,10 @@ public class AssetService {
     public AssetContent readByKey(String storageKey) {
         String key = requireKey(storageKey);
         Asset asset = assets.findByStorageKey(key).orElse(null);
-        if (asset == null) {
-            log.warn("asset.missing key={}", key);
-            throw new NotFoundException("The file was not found.");
+        if (asset != null) {
+            return readFile(asset);
         }
-        return readFile(asset);
+        return readLoose(key);
     }
 
     @Transactional(readOnly = true)
@@ -270,9 +363,11 @@ public class AssetService {
     public void delete(Long id) {
         Asset asset = require(id);
         if (asset.getKind() != AssetKind.APPLICATION) {
-            if (nodeTypes.existsByIconPath(asset.getStorageKey()) || sides.existsByIcon(asset.getStorageKey())) {
+            String key = asset.getStorageKey();
+            if (nodeTypes.existsByIconPath(key) || sides.existsByIcon(key) || vulnerabilities.existsByIconPath(key)
+                    || moonPhases.existsByIcon(key) || mapLayers.existsByFootprintIcon(key)) {
                 log.warn("asset.delete_rejected id={} reason=in_use", id);
-                throw new ConflictException("This file is still used by a node type or a side.");
+                throw new ConflictException("This file is still used as a symbol.");
             }
             if (scenarios.existsByAttachmentAssetId(id)
                     || directives.existsByAttachmentAssetId(id)
@@ -301,17 +396,54 @@ public class AssetService {
         log.info("asset.deleted id={} kind={} quiet=true", id, asset.getKind());
     }
 
-    /** Registers icon files already sitting in the base folder, and copies seed pictures into empty slots. */
+    /** Creates Shared and country-side folders, then registers files that sit in the new layout. */
     @Transactional
-    public void importLooseIcons(Map<String, String> publicLabels) {
+    public void ensureLayout() {
         Path root = root();
-        if (!Files.isDirectory(root)) {
+        createFolder(root.resolve(AssetLayout.SHARED));
+        for (String folder : AssetLayout.SHARED_FOLDERS) {
+            createFolder(root.resolve(AssetLayout.SHARED).resolve(folder));
+        }
+        for (Side side : sides.findByKind("side")) {
+            ensureSideFolders(side);
+        }
+    }
+
+    @Transactional
+    public void ensureSideFolders(Side side) {
+        if (side == null || side.getId() == null || !"side".equals(side.getKind())) {
             return;
         }
-        try (var stream = Files.walk(root)) {
-            stream.filter(Files::isRegularFile).forEach(file -> registerLoose(root, file, publicLabels));
-        } catch (IOException exception) {
-            log.warn("asset.import_skipped reason={}", exception.getMessage());
+        String folder = side.getAssetFolder();
+        if (folder == null || folder.isBlank()) {
+            folder = uniqueFolder(side);
+            side.setAssetFolder(folder);
+            sides.save(side);
+        }
+        Path root = root();
+        Path sideRoot = root.resolve(folder);
+        createFolder(sideRoot);
+        for (String child : AssetLayout.SIDE_FOLDERS) {
+            createFolder(sideRoot.resolve(child));
+        }
+    }
+
+    /** Registers files already sitting in Shared or a country-side folder. Old root files stay hidden. */
+    @Transactional
+    public void importLooseIcons(Map<String, String> publicLabels) {
+        scanCatalog(publicLabels);
+    }
+
+    @Transactional
+    public void scanCatalog(Map<String, String> publicLabels) {
+        ensureLayout();
+        Path root = root();
+        scanFolder(root, root.resolve(AssetLayout.SHARED), publicLabels);
+        for (Side side : sides.findByKind("side")) {
+            if (side.getAssetFolder() == null || side.getAssetFolder().isBlank()) {
+                continue;
+            }
+            scanFolder(root, root.resolve(side.getAssetFolder()), publicLabels);
         }
     }
 
@@ -339,38 +471,72 @@ public class AssetService {
         }
     }
 
-    private void registerLoose(Path root, Path file, Map<String, String> publicLabels) {
-        String relative = root.relativize(file).toString().replace('\\', '/');
-        if (relative.isBlank() || assets.existsByStorageKey(relative)) {
+    private void scanFolder(Path root, Path folder, Map<String, String> publicLabels) {
+        if (!Files.isDirectory(folder)) {
             return;
         }
-        String first = relative.contains("/") ? relative.substring(0, relative.indexOf('/')) : "";
-        if (SKIP_DIRS.contains(first)) {
-            return;
-        }
-        String extension = extensionOf(file.getFileName().toString());
-        if (!ICON_EXT.contains(extension)) {
-            return;
-        }
-        Asset asset = new Asset();
-        asset.setKind(AssetKind.ICON);
-        asset.setStorageKey(relative);
-        asset.setOriginalName(file.getFileName().toString());
-        asset.setMediaType(mediaType(extension).toString());
-        try {
-            asset.setSizeBytes(Files.size(file));
+        try (var stream = Files.walk(folder)) {
+            stream.filter(Files::isRegularFile).forEach(file -> registerManaged(root, file, publicLabels));
         } catch (IOException exception) {
-            asset.setSizeBytes(0L);
+            log.warn("asset.scan_skipped path={} reason={}", folder, exception.getMessage());
         }
-        String label = publicLabels == null ? null : publicLabels.get(relative);
-        if (label != null && !label.isBlank() && !label.equals(asset.getOriginalName())) {
-            asset.setLabel(trimLabel(label));
-        }
-        assets.save(asset);
-        log.info("asset.imported key={}", relative);
     }
 
-    private Asset writeNew(AssetKind kind, ApplicationSlot slot, Prepared prepared, String label) {
+    private void registerManaged(Path root, Path file, Map<String, String> publicLabels) {
+        try {
+            String relative = root.relativize(file).toString().replace('\\', '/');
+            if (relative.isBlank() || assets.existsByStorageKey(relative)) {
+                return;
+            }
+            if (!AssetLayout.isManagedKey(relative, sideFolders())) {
+                return;
+            }
+            String[] parts = relative.split("/");
+            AssetKind kind = AssetLayout.kindForFolder(parts[1]);
+            if (kind == null || kind == AssetKind.APPLICATION) {
+                return;
+            }
+            String extension = extensionOf(file.getFileName().toString());
+            if (kind != AssetKind.OTHER && !allowed(kind).contains(extension)) {
+                log.warn("asset.scan_skipped key={} reason=type", relative);
+                return;
+            }
+            long size;
+            try {
+                size = Files.size(file);
+            } catch (IOException exception) {
+                log.warn("asset.scan_skipped key={} reason=unreadable", relative);
+                return;
+            }
+            if (size <= 0) {
+                return;
+            }
+            long max = maxFor(kind);
+            if (size > max) {
+                log.warn("asset.scan_skipped key={} reason=size", relative);
+                return;
+            }
+            Asset asset = new Asset();
+            asset.setKind(kind);
+            asset.setStorageKey(relative);
+            asset.setOriginalName(file.getFileName().toString());
+            asset.setMediaType(mediaType(extension).toString());
+            asset.setSizeBytes(size);
+            String label = publicLabels == null ? null : publicLabels.get(relative);
+            if (label == null && publicLabels != null) {
+                label = publicLabels.get(file.getFileName().toString());
+            }
+            if (label != null && !label.isBlank() && !label.equals(asset.getOriginalName())) {
+                asset.setLabel(trimLabel(label));
+            }
+            assets.save(asset);
+            log.info("asset.imported key={}", relative);
+        } catch (RuntimeException exception) {
+            log.warn("asset.scan_skipped file={} reason={}", file, exception.getMessage());
+        }
+    }
+
+    private Asset writeNew(AssetKind kind, ApplicationSlot slot, Prepared prepared, String label, Destination destination) {
         Asset asset = new Asset();
         asset.setKind(kind == AssetKind.APPLICATION ? AssetKind.APPLICATION : kind);
         asset.setSlot(slot);
@@ -383,7 +549,7 @@ public class AssetService {
             asset.setLabel(requireLabel(label));
         }
         Asset saved = assets.saveAndFlush(asset);
-        String key = storageKey(saved.getKind(), saved.getId(), prepared.extension());
+        String key = unusedStorageKey(saved.getKind(), saved.getId(), prepared.extension(), destination);
         Path target = resolveKey(key);
         try {
             Files.createDirectories(target.getParent());
@@ -398,13 +564,17 @@ public class AssetService {
     }
 
     private Prepared prepare(AssetKind kind, String originalName, byte[] content, boolean svgSanitize) {
-        Set<String> allowed = switch (kind) {
+        Set<String> allowed = allowed(kind);
+        return prepareAllowed(kind, allowed, originalName, content, svgSanitize);
+    }
+
+    private static Set<String> allowed(AssetKind kind) {
+        return switch (kind) {
             case ICON -> ICON_EXT;
             case IMAGE -> IMAGE_EXT;
             case DOCUMENT -> DOCUMENT_EXT;
-            case APPLICATION -> Set.of();
+            case OTHER, APPLICATION -> Set.of();
         };
-        return prepareAllowed(kind, allowed, originalName, content, svgSanitize);
     }
 
     private Prepared prepareAllowed(AssetKind limitKind, Set<String> allowed, String originalName, byte[] content,
@@ -415,9 +585,12 @@ public class AssetService {
         }
         String safeName = sanitizeFileName(originalName);
         String extension = extensionOf(safeName);
-        if (!allowed.contains(extension)) {
+        if (limitKind != AssetKind.OTHER && !allowed.contains(extension)) {
             log.warn("asset.rejected reason=type extension={}", extension);
             throw new BadRequestException("That file type is not allowed here.");
+        }
+        if (limitKind == AssetKind.OTHER && KNOWN_EXT.contains(extension)) {
+            throw new BadRequestException("That file belongs in Symbols, Images, or Files.");
         }
         long max = maxFor(limitKind);
         if (content.length > max) {
@@ -440,7 +613,7 @@ public class AssetService {
         return switch (kind) {
             case ICON, APPLICATION -> current.iconMaxBytes();
             case IMAGE -> current.imageMaxBytes();
-            case DOCUMENT -> current.documentMaxBytes();
+            case DOCUMENT, OTHER -> current.documentMaxBytes();
         };
     }
 
@@ -452,11 +625,30 @@ public class AssetService {
         }
         try {
             String extension = extensionOf(asset.getOriginalName());
-            boolean inline = Set.of("svg", "png", "jpg", "jpeg", "gif", "webp", "txt", "pdf").contains(extension);
+            boolean inline = asset.getKind() != AssetKind.OTHER
+                    && Set.of("svg", "png", "jpg", "jpeg", "gif", "webp", "txt", "pdf").contains(extension);
             return new AssetContent(Files.readAllBytes(file), MediaType.parseMediaType(asset.getMediaType()),
                     asset.displayName(), inline);
         } catch (IOException exception) {
             log.error("asset.read_failed id={} reason={}", asset.getId(), exception.getMessage());
+            throw new UnavailableException("The file could not be read.");
+        }
+    }
+
+    /** Leftover files from the old layout stay readable by stored path even when they are hidden from the catalog. */
+    private AssetContent readLoose(String key) {
+        Path file = resolveKey(key);
+        if (!Files.isRegularFile(file)) {
+            log.warn("asset.missing key={}", key);
+            throw new NotFoundException("The file was not found.");
+        }
+        try {
+            String name = file.getFileName().toString();
+            String extension = extensionOf(name);
+            boolean inline = Set.of("svg", "png", "jpg", "jpeg", "gif", "webp", "txt", "pdf").contains(extension);
+            return new AssetContent(Files.readAllBytes(file), mediaType(extension), name, inline);
+        } catch (IOException exception) {
+            log.error("asset.read_failed key={} reason={}", key, exception.getMessage());
             throw new UnavailableException("The file could not be read.");
         }
     }
@@ -518,8 +710,150 @@ public class AssetService {
         return key;
     }
 
-    private static String storageKey(AssetKind kind, Long id, String extension) {
-        return kind.folder() + "/" + id + "." + extension;
+    private String unusedStorageKey(AssetKind kind, Long id, String extension, Destination destination) {
+        String key = storageKey(kind, id, extension, destination);
+        if (!assets.existsByStorageKey(key) && !Files.exists(resolveKey(key))) {
+            return key;
+        }
+        String suffix = extension == null || extension.isBlank() ? "bin" : extension;
+        int n = 2;
+        String folder = key.substring(0, key.lastIndexOf('/'));
+        String candidate = folder + "/" + id + "-" + n + "." + suffix;
+        while (assets.existsByStorageKey(candidate) || Files.exists(resolveKey(candidate))) {
+            n++;
+            candidate = folder + "/" + id + "-" + n + "." + suffix;
+            if (n > 1000) {
+                throw new UnavailableException("The asset folder could not be written.");
+            }
+        }
+        return candidate;
+    }
+
+    private String storageKey(AssetKind kind, Long id, String extension, Destination destination) {
+        String folder;
+        if (kind == AssetKind.APPLICATION) {
+            folder = AssetLayout.SHARED + "/" + AssetLayout.APPLICATION;
+        } else {
+            Destination dest = destination == null ? Destination.sharedArea() : destination;
+            folder = dest.shared()
+                    ? AssetLayout.SHARED + "/" + AssetLayout.kindFolder(kind)
+                    : folderOf(dest.sideId()) + "/" + AssetLayout.kindFolder(kind);
+        }
+        String suffix = extension == null || extension.isBlank() ? "bin" : extension;
+        return folder + "/" + id + "." + suffix;
+    }
+
+    private Destination resolveDestination(Destination destination, boolean bindToCaller) {
+        Destination requested = destination == null ? Destination.sharedArea() : destination;
+        Long bound = bindToCaller ? boundSideId() : null;
+        if (bound != null) {
+            Side side = requireCountrySide(bound);
+            ensureSideFolders(side);
+            return Destination.side(side.getId());
+        }
+        if (requested.shared() || requested.sideId() == null) {
+            if (!requested.shared() && requested.sideId() == null) {
+                throw new BadRequestException("Choose Shared or a side.");
+            }
+            ensureLayout();
+            return Destination.sharedArea();
+        }
+        Side side = requireCountrySide(requested.sideId());
+        ensureSideFolders(side);
+        return Destination.side(side.getId());
+    }
+
+    private Long boundSideId() {
+        if (access.currentPrincipal().isEmpty() || access.isAdministrator()) {
+            return null;
+        }
+        try {
+            return access.orbatSideId();
+        } catch (RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private Side requireCountrySide(Long sideId) {
+        if (sideId == null) {
+            throw new BadRequestException("Choose a side.");
+        }
+        Side side = sides.findById(sideId).orElseThrow(() -> new NotFoundException("Side not found."));
+        if (!"side".equals(side.getKind())) {
+            throw new BadRequestException("Alliance sides do not have asset folders.");
+        }
+        return side;
+    }
+
+    private String folderOf(Long sideId) {
+        Side side = requireCountrySide(sideId);
+        if (side.getAssetFolder() == null || side.getAssetFolder().isBlank()) {
+            ensureSideFolders(side);
+            side = sides.findById(sideId).orElse(side);
+        }
+        return side.getAssetFolder();
+    }
+
+    private Set<String> sideFolders() {
+        Set<String> folders = new java.util.LinkedHashSet<>();
+        for (Side side : sides.findByKind("side")) {
+            if (side.getAssetFolder() != null && !side.getAssetFolder().isBlank()) {
+                folders.add(side.getAssetFolder());
+            }
+        }
+        return folders;
+    }
+
+    private boolean matchesDestination(String storageKey, Long sideId, Boolean shared, Set<String> sideFolders) {
+        if (storageKey == null) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(shared)) {
+            return storageKey.startsWith(AssetLayout.SHARED + "/");
+        }
+        if (sideId != null) {
+            Side side = sides.findById(sideId).orElse(null);
+            return side != null && side.getAssetFolder() != null && storageKey.startsWith(side.getAssetFolder() + "/");
+        }
+        return AssetLayout.isManagedKey(storageKey, sideFolders);
+    }
+
+    private String uniqueFolder(Side side) {
+        String base = AssetLayout.sanitizeFolderName(side.getName());
+        String candidate = base;
+        int n = 2;
+        while (AssetLayout.SHARED.equalsIgnoreCase(candidate) || folderTaken(candidate, side.getId())) {
+            candidate = base + "-" + (side.getId() == null ? n : side.getId());
+            if (folderTaken(candidate, side.getId())) {
+                candidate = base + "-" + side.getId() + "-" + n;
+            }
+            n++;
+            if (n > 50) {
+                candidate = "side-" + side.getId();
+                break;
+            }
+        }
+        return candidate;
+    }
+
+    private boolean folderTaken(String folder, Long sideId) {
+        for (Side other : sides.findByKind("side")) {
+            if (sideId != null && sideId.equals(other.getId())) {
+                continue;
+            }
+            if (folder.equalsIgnoreCase(other.getAssetFolder())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void createFolder(Path path) {
+        try {
+            Files.createDirectories(path);
+        } catch (IOException exception) {
+            throw new UnavailableException("The asset folder could not be created.");
+        }
     }
 
     private static String requireLabel(String label) {
@@ -541,6 +875,9 @@ public class AssetService {
     private static String sanitizeFileName(String original) {
         if (original == null || original.isBlank()) {
             throw new BadRequestException("The file name is missing.");
+        }
+        if (original.contains("..") || original.indexOf('/') >= 0 || original.indexOf('\\') >= 0) {
+            throw new BadRequestException("The file name is not valid.");
         }
         String name = Paths.get(original).getFileName().toString().trim();
         name = name.replaceAll("[\\\\/]+", "");

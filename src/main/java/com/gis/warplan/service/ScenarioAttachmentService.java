@@ -73,7 +73,7 @@ public class ScenarioAttachmentService {
         Scenario scenario = scenarios.findById(scenarioId)
                 .orElseThrow(() -> new NotFoundException("Scenario not found."));
         byte[] bytes = file.getBytes();
-        Asset stored = assets.storeUpload(kind, original, bytes, null);
+        Asset stored = assets.storeOwned(kind, original, bytes, AssetService.Destination.sharedArea());
         if (scenario.getAttachmentAssetId() != null) {
             assets.deleteQuietly(scenario.getAttachmentAssetId());
         }
@@ -147,7 +147,7 @@ public class ScenarioAttachmentService {
                     log.warn("scenario.attachment_import_skipped id={} reason=type", scenario.getId());
                     continue;
                 }
-                Asset stored = assets.storeUpload(kind, scenario.getAttachedFile(), bytes, null);
+                Asset stored = assets.storeOwned(kind, scenario.getAttachedFile(), bytes, AssetService.Destination.sharedArea());
                 scenario.setAttachmentAssetId(stored.getId());
                 scenario.setAttachedFile(stored.displayName());
                 scenarios.save(scenario);
