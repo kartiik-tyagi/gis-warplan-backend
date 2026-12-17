@@ -24,17 +24,15 @@ public final class NodeTypeRules {
     public static final int MAX_OPTIONS = 40;
     public static final int MAX_PARENTS = 40;
     public static final int MAX_SIDES = 80;
-    public static final int MAX_SERVICES = 3;
+    public static final int MAX_SERVICES = 40;
     public static final int MAX_LABEL = 80;
     public static final int MAX_KEY = 40;
     public static final int MAX_OPTION = 40;
 
-    public static final Set<String> FORCE_SERVICES = Set.of("AIR", "LAND", "NAVAL");
-
     private static final int MAX_ERRORS = 48;
     private static final Pattern KEY = Pattern.compile("^[a-z][a-z0-9_]*$");
     private static final Pattern CODE = Pattern.compile("^[A-Z][A-Z0-9_]*$");
-    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields", "sides", "services");
+    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields", "sides", "services", "level");
     private static final Set<String> FIELD_KEYS = Set.of("key", "label", "type", "required", "options");
     private static final Set<String> TYPES = Set.of("text", "number", "choice");
     private static final Set<String> RESERVED = Set.of(
@@ -66,7 +64,8 @@ public final class NodeTypeRules {
         List<String> parents = readParents(incoming.get("parents"), ownCode, knownCodes, errors);
         List<Map<String, Object>> fields = readFields(incoming.get("fields"), errors);
         List<Long> sides = readSides(incoming.get("sides"), knownSideIds, errors);
-        List<String> services = readServices(incoming.get("services"), errors);
+        List<Long> services = readServices(incoming.get("services"), errors);
+        Long level = readLevel(incoming.get("level"), errors);
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type properties are not valid.", errors);
         }
@@ -81,6 +80,9 @@ public final class NodeTypeRules {
         }
         if (!services.isEmpty()) {
             stored.put("services", services);
+        }
+        if (level != null) {
+            stored.put("level", level);
         }
         return stored;
     }
@@ -107,22 +109,27 @@ public final class NodeTypeRules {
         return sides;
     }
 
-    /** Allowed force services; empty means all services. */
-    public static List<String> servicesOf(Map<String, Object> properties) {
+    /** Allowed service ids (from {@code enum_services}); empty means all services. */
+    public static List<Long> servicesOf(Map<String, Object> properties) {
         if (properties == null || !(properties.get("services") instanceof List<?> list) || list.isEmpty()) {
             return List.of();
         }
-        List<String> services = new ArrayList<>();
+        List<Long> services = new ArrayList<>();
         for (Object item : list) {
-            if (item == null) {
-                continue;
-            }
-            String code = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
-            if (FORCE_SERVICES.contains(code) && !services.contains(code)) {
-                services.add(code);
+            Long id = asLong(item);
+            if (id != null && !services.contains(id)) {
+                services.add(id);
             }
         }
         return services;
+    }
+
+    /** Selected unit level type id, or null when the type has no level. */
+    public static Long levelOf(Map<String, Object> properties) {
+        if (properties == null) {
+            return null;
+        }
+        return asLong(properties.get("level"));
     }
 
     /** Empty sides on the type means all sides are allowed. */
@@ -136,12 +143,12 @@ public final class NodeTypeRules {
 
     /** Empty services on either type means all services (overlap). */
     public static boolean servicesOverlap(Map<String, Object> left, Map<String, Object> right) {
-        List<String> a = servicesOf(left);
-        List<String> b = servicesOf(right);
+        List<Long> a = servicesOf(left);
+        List<Long> b = servicesOf(right);
         if (a.isEmpty() || b.isEmpty()) {
             return true;
         }
-        for (String service : a) {
+        for (Long service : a) {
             if (b.contains(service)) {
                 return true;
             }
@@ -169,14 +176,14 @@ public final class NodeTypeRules {
         return false;
     }
 
-    private static boolean servicesNarrowed(List<String> previous, List<String> next) {
+    private static boolean servicesNarrowed(List<Long> previous, List<Long> next) {
         if (next.isEmpty()) {
             return false;
         }
         if (previous.isEmpty()) {
             return true;
         }
-        for (String service : previous) {
+        for (Long service : previous) {
             if (!next.contains(service)) {
                 return true;
             }
@@ -285,38 +292,45 @@ public final class NodeTypeRules {
         return sides;
     }
 
-    private static List<String> readServices(Object raw, Map<String, String> errors) {
+    private static List<Long> readServices(Object raw, Map<String, String> errors) {
         if (raw == null) {
             return List.of();
         }
         if (!(raw instanceof List<?> list)) {
-            put(errors, "properties.services", "Services must be a list of AIR, LAND, or NAVAL.");
+            put(errors, "properties.services", "Services must be a list of service ids.");
             return List.of();
         }
         if (list.size() > MAX_SERVICES) {
             put(errors, "properties.services", "Choose at most " + MAX_SERVICES + " services.");
         }
-        List<String> services = new ArrayList<>();
+        List<Long> services = new ArrayList<>();
         int limit = Math.min(list.size(), MAX_SERVICES);
         for (int index = 0; index < limit; index++) {
             String path = "properties.services[" + index + "]";
-            Object item = list.get(index);
-            if (!(item instanceof String text) && !(item instanceof Number)) {
-                put(errors, path, "Each service must be AIR, LAND, or NAVAL.");
+            Long id = asLong(list.get(index));
+            if (id == null || id <= 0) {
+                put(errors, path, "Each service must be a numeric id.");
                 continue;
             }
-            String code = String.valueOf(item).trim().toUpperCase(Locale.ROOT);
-            if (!FORCE_SERVICES.contains(code)) {
-                put(errors, path, "Choose AIR, LAND, or NAVAL.");
-                continue;
-            }
-            if (services.contains(code)) {
+            if (services.contains(id)) {
                 put(errors, path, "This service is listed more than once.");
                 continue;
             }
-            services.add(code);
+            services.add(id);
         }
         return services;
+    }
+
+    private static Long readLevel(Object raw, Map<String, String> errors) {
+        if (raw == null) {
+            return null;
+        }
+        Long id = asLong(raw);
+        if (id == null || id <= 0) {
+            put(errors, "properties.level", "Choose a valid level.");
+            return null;
+        }
+        return id;
     }
 
     private static List<Map<String, Object>> readFields(Object raw, Map<String, String> errors) {

@@ -33,6 +33,7 @@ public final class EnumCatalog {
             new AttrDef("longitude", "number", true));
 
     private static final List<ListDef> LISTS = List.of(
+            plain("services", "Services", EnumEntities.Service.class),
             plain("day-night", "Day / Night", EnumEntities.DayNight.class),
             plain("waypoint-achieved", "Waypoint achieved", EnumEntities.WaypointAchieved.class),
             plain("isr-payload", "ISR payload", EnumEntities.IsrPayload.class),

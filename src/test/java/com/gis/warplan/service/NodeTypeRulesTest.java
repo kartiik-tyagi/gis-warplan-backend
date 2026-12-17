@@ -64,13 +64,13 @@ class NodeTypeRulesTest {
         incoming.put("root", false);
         incoming.put("fields", List.of());
         incoming.put("sides", List.of(12, 34));
-        incoming.put("services", List.of("land", "NAVAL"));
+        incoming.put("services", List.of(2, 3));
         Map<String, Object> stored = NodeTypeRules.normalize(incoming, "UNIT", KNOWN, Set.of(12L, 34L, 99L));
         assertThat(stored.get("sides")).isEqualTo(List.of(12L, 34L));
-        assertThat(stored.get("services")).isEqualTo(List.of("LAND", "NAVAL"));
+        assertThat(stored.get("services")).isEqualTo(List.of(2L, 3L));
         assertThat(NodeTypeRules.sideAllowed(stored, 12L)).isTrue();
         assertThat(NodeTypeRules.sideAllowed(stored, 99L)).isFalse();
-        assertThat(NodeTypeRules.servicesOverlap(stored, Map.of("services", List.of("AIR")))).isFalse();
+        assertThat(NodeTypeRules.servicesOverlap(stored, Map.of("services", List.of(1)))).isFalse();
         assertThat(NodeTypeRules.servicesOverlap(stored, Map.of())).isTrue();
 
         Map<String, Object> open = NodeTypeRules.normalize(
@@ -87,7 +87,7 @@ class NodeTypeRulesTest {
     void rejectsUnknownSidesAndServices() {
         assertThat(errors(Map.of("sides", "12"), Set.of(12L))).containsEntry("properties.sides", "Sides must be a list of side ids.");
         assertThat(errors(Map.of("sides", List.of(99)), Set.of(12L))).containsEntry("properties.sides[0]", "No side uses this id.");
-        assertThat(errors(Map.of("services", List.of("SPACE")), null)).containsEntry("properties.services[0]", "Choose AIR, LAND, or NAVAL.");
+        assertThat(errors(Map.of("services", List.of("SPACE")), null)).containsEntry("properties.services[0]", "Each service must be a numeric id.");
     }
 
     @Test

@@ -17,6 +17,12 @@ public final class EnumEntities {
     private EnumEntities() {
     }
 
+    /** Force services (Air / Land / Naval and any added later). Node-type and unit-level scopes store these ids. */
+    @Entity
+    @Table(name = "enum_services")
+    public static class Service extends PlainEnum {
+    }
+
     @Entity
     @Table(name = "enum_day_night")
     public static class DayNight extends PlainEnum {

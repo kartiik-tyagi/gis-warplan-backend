@@ -17,7 +17,8 @@ import com.gis.warplan.web.BadRequestException;
 /**
  * Round-trip CSV for node types. Columns:
  * {@code code,name,description,icon_path,root,parents,sides,services,fields_json}.
- * Parents and services are pipe-separated codes; sides are pipe-separated side names.
+ * Parents are pipe-separated codes; sides are pipe-separated side names; services are
+ * pipe-separated numeric service ids (from {@code enum_services}).
  * Legacy files without {@code sides}/{@code services} still import (empty = all).
  */
 public final class NodeTypeCsv {
@@ -36,7 +37,7 @@ public final class NodeTypeCsv {
     }
 
     public record Row(int number, String code, String name, String description, String iconPath, boolean root,
-            List<String> parents, List<Long> sides, List<String> services, List<Map<String, Object>> fields,
+            List<String> parents, List<Long> sides, List<Long> services, List<Map<String, Object>> fields,
             Map<String, Object> properties) {
     }
 
@@ -52,7 +53,7 @@ public final class NodeTypeCsv {
             Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
             String parents = joinCodes(properties.get("parents"));
             String sides = joinSideNames(NodeTypeRules.sidesOf(properties), names);
-            String services = String.join("|", NodeTypeRules.servicesOf(properties));
+            String services = joinIds(NodeTypeRules.servicesOf(properties));
             String fields = "[]";
             if (properties.get("fields") instanceof List<?> list) {
                 try {
@@ -227,13 +228,13 @@ public final class NodeTypeCsv {
         }
         List<String> parents = splitPipe(cells.get(5));
         List<Long> sides = List.of();
-        List<String> services = List.of();
+        List<Long> services = List.of();
         List<Map<String, Object>> fields;
         if (legacy) {
             fields = readFields(number, cells.get(6), json, errors);
         } else {
             sides = readSideNames(number, cells.get(6), sideIdsByName, errors);
-            services = readServiceCodes(number, cells.get(7), errors);
+            services = readServiceIds(number, cells.get(7), errors);
             fields = readFields(number, cells.get(8), json, errors);
         }
         if (fields == null) {
@@ -295,26 +296,31 @@ public final class NodeTypeCsv {
         return ok ? ids : null;
     }
 
-    private static List<String> readServiceCodes(int number, String raw, Map<String, String> errors) {
+    private static List<Long> readServiceIds(int number, String raw, Map<String, String> errors) {
         List<String> parts = splitPipe(raw);
         if (parts.isEmpty()) {
             return List.of();
         }
-        List<String> services = new ArrayList<>();
+        List<Long> services = new ArrayList<>();
         boolean ok = true;
         for (String part : parts) {
-            String code = part.trim().toUpperCase(Locale.ROOT);
-            if (!NodeTypeRules.FORCE_SERVICES.contains(code)) {
-                put(errors, "rows[" + number + "].services", "Use AIR, LAND, or NAVAL.");
+            Long id;
+            try {
+                id = Long.parseLong(part.trim());
+            } catch (NumberFormatException exception) {
+                id = null;
+            }
+            if (id == null || id <= 0) {
+                put(errors, "rows[" + number + "].services", "Each service must be a numeric id.");
                 ok = false;
                 continue;
             }
-            if (services.contains(code)) {
+            if (services.contains(id)) {
                 put(errors, "rows[" + number + "].services", "This service is listed more than once.");
                 ok = false;
                 continue;
             }
-            services.add(code);
+            services.add(id);
         }
         return ok ? services : null;
     }
@@ -354,6 +360,16 @@ public final class NodeTypeCsv {
             labels.add(name == null || name.isBlank() ? String.valueOf(id) : name);
         }
         return String.join("|", labels);
+    }
+
+    private static String joinIds(List<Long> ids) {
+        List<String> parts = new ArrayList<>();
+        for (Long id : ids) {
+            if (id != null) {
+                parts.add(String.valueOf(id));
+            }
+        }
+        return String.join("|", parts);
     }
 
     private static List<String> parentsOf(Map<String, Object> stored) {
@@ -460,6 +476,6 @@ public final class NodeTypeCsv {
     }
 
     private record Draft(int number, String code, String name, String description, String iconPath, boolean root,
-            List<String> parents, List<Long> sides, List<String> services, List<Map<String, Object>> fields) {
+            List<String> parents, List<Long> sides, List<Long> services, List<Map<String, Object>> fields) {
     }
 }
