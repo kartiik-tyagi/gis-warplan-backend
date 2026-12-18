@@ -98,6 +98,11 @@ public final class EnumEntities {
     }
 
     @Entity
+    @Table(name = "enum_launch_platform")
+    public static class LaunchPlatform extends PlainEnum {
+    }
+
+    @Entity
     @Table(name = "enum_lrv_type")
     @Getter
     @Setter

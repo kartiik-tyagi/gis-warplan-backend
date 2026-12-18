@@ -49,7 +49,7 @@ class EnumCatalogTest {
         assertThat(lists).hasSize(EnumCatalog.lists().size());
         List<String> listLabels = lists.stream().map(row -> String.valueOf(row.get("label"))).toList();
         assertThat(listLabels).isSortedAccordingTo(String.CASE_INSENSITIVE_ORDER);
-        for (String key : List.of("uav-type", "ucav-type", "lrv-base", "air-weapon-category", "land-weapon-category",
+        for (String key : List.of("uav-type", "ucav-type", "lrv-base", "launch-platform", "air-weapon-category", "land-weapon-category",
                 "naval-weapon-category")) {
             assertThat(lists.stream().anyMatch(row -> key.equals(row.get("key")))).as(key).isTrue();
         }
