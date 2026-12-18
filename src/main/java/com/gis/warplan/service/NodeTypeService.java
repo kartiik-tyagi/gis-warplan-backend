@@ -49,6 +49,7 @@ public class NodeTypeService {
     private final AppUserRepository users;
     private final SideRepository sides;
     private final UnitLevelTypeRepository unitLevels;
+    private final UnitLevelTypeService unitLevelTypes;
     private final ForceServiceLookup forceServices;
     private final OrbatSupport orbat;
     private final IconService icons;
@@ -59,14 +60,16 @@ public class NodeTypeService {
 
     public NodeTypeService(NodeTypeRepository nodeTypes, StandardOrbatRepository standardOrbats,
             PlayingOrbatRepository playingOrbats, AppUserRepository users, SideRepository sides,
-            UnitLevelTypeRepository unitLevels, ForceServiceLookup forceServices, OrbatSupport orbat, IconService icons,
-            AccessService access, AuditService audit, ActivationService activation, ObjectMapper json) {
+            UnitLevelTypeRepository unitLevels, UnitLevelTypeService unitLevelTypes, ForceServiceLookup forceServices,
+            OrbatSupport orbat, IconService icons, AccessService access, AuditService audit, ActivationService activation,
+            ObjectMapper json) {
         this.nodeTypes = nodeTypes;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
         this.users = users;
         this.sides = sides;
         this.unitLevels = unitLevels;
+        this.unitLevelTypes = unitLevelTypes;
         this.forceServices = forceServices;
         this.orbat = orbat;
         this.icons = icons;
@@ -344,6 +347,7 @@ public class NodeTypeService {
         int updated = 0;
         Long actor = access.currentPrincipal().map(principal -> principal.userId()).orElse(null);
         for (NodeTypeCsv.Row row : rows) {
+            assertLevelScope(row.properties());
             NodeType type = nodeTypes.findByCode(row.code()).orElse(null);
             if (type == null) {
                 type = new NodeType();
@@ -390,8 +394,26 @@ public class NodeTypeService {
     }
 
     private Map<String, Object> normalize(Map<String, Object> incoming, String ownCode, Long exceptId) {
-        return NodeTypeRules.normalize(incoming, ownCode, knownCodes(exceptId), knownSideIds(), forceServices.knownIds(),
-                forceServices.activeIds(), knownLevelIds(), true);
+        Map<String, Object> stored = NodeTypeRules.normalize(incoming, ownCode, knownCodes(exceptId), knownSideIds(),
+                forceServices.knownIds(), forceServices.activeIds(), knownLevelIds(), true);
+        assertLevelScope(stored);
+        return stored;
+    }
+
+    /** The chosen level must overlap the node type sides and Force services. Empty scope means all. */
+    private void assertLevelScope(Map<String, Object> properties) {
+        Long levelId = NodeTypeRules.levelOf(properties);
+        if (levelId == null) {
+            return;
+        }
+        UnitLevelType level = unitLevels.findById(levelId).orElse(null);
+        if (level == null) {
+            return;
+        }
+        if (!unitLevelTypes.fitsScope(level, NodeTypeRules.sidesOf(properties), NodeTypeRules.servicesOf(properties))) {
+            throw new BadRequestException("The node type properties are not valid.",
+                    Map.of("properties.level", "Choose a Level that matches this side and Force service."));
+        }
     }
 
     private static boolean placementChanged(Map<String, Object> previous, Map<String, Object> next) {

@@ -51,11 +51,12 @@ public class UserService {
     private final AuditService audit;
     private final ActivationService activation;
     private final DomainEventPublisher realtime;
+    private final IconService icons;
 
     public UserService(AppUserRepository users, RoleRepository roles, FunctionalityRepository functionalities,
             StandardOrbatRepository standardOrbats, SideRepository sides, UserSessionRepository sessions,
             PasswordEncoder passwordEncoder, ThemeAllotmentService allotment, AccessService access, AuditService audit,
-            ActivationService activation, DomainEventPublisher realtime) {
+            ActivationService activation, DomainEventPublisher realtime, IconService icons) {
         this.users = users;
         this.roles = roles;
         this.functionalities = functionalities;
@@ -68,6 +69,7 @@ public class UserService {
         this.audit = audit;
         this.activation = activation;
         this.realtime = realtime;
+        this.icons = icons;
     }
 
     @Transactional
@@ -95,7 +97,8 @@ public class UserService {
      * its own exclusive theme. With a side, an empty theme means the user inherits that side.
      */
     @Transactional
-    public AppUser create(String name, String password, List<Long> roleIds, Long administeredSideId, Long themeId) {
+    public AppUser create(String name, String password, List<Long> roleIds, Long administeredSideId, Long themeId,
+            String iconPath) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_USERS);
         String trimmed = name.trim();
         if (ThemeAllotmentService.APEX_NAME.equals(trimmed)) {
@@ -129,6 +132,7 @@ public class UserService {
         user.setActive(true);
         user.setAdministeredSideId(sideId);
         user.setThemeId(themeId);
+        user.setIconPath(checkedIcon(iconPath));
         AppUser saved = users.save(user);
         audit.record("CREATE", "AppUser", saved.getId(), "User " + saved.getName() + " created",
                 Map.of("administeredSideId", String.valueOf(sideId), "themeId", String.valueOf(themeId)));
@@ -137,7 +141,7 @@ public class UserService {
 
     @Transactional
     public AppUser patch(Long id, String name, String password, List<Long> roleIds, Boolean active,
-            Long administeredSideId, Long themeId, Boolean clearTheme) {
+            Long administeredSideId, Long themeId, Boolean clearTheme, String iconPath, Boolean clearIcon) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_USERS);
         UserPrincipal caller = access.requirePrincipal();
         AppUser user = find(id);
@@ -221,6 +225,7 @@ public class UserService {
             user.setThemeId(themeId);
             changed.put("themeId", themeId);
         }
+        applyIcon(user, iconPath, clearIcon, changed);
         AppUser saved = users.save(user);
         if (revoke) {
             revokeSessions(saved.getId());
@@ -246,7 +251,7 @@ public class UserService {
 
     @Transactional
     public AppUser markFromNode(Long standardOrbatId, String standardNodeId, String name, String password,
-            List<Long> roleIds, Long themeId) {
+            List<Long> roleIds, Long themeId, String iconPath) {
         access.requireFunctionality(FunctionalityCodes.MARK_AS_USER);
         StandardOrbat orbat = standardOrbats.findById(standardOrbatId)
                 .orElseThrow(() -> new NotFoundException("Standard ORBAT not found."));
@@ -278,6 +283,7 @@ public class UserService {
         user.setStandardNodeId(standardNodeId);
         user.setAdministeredSideId(orbat.getSideId());
         user.setThemeId(themeId);
+        user.setIconPath(checkedIcon(iconPath));
         AppUser saved = users.save(user);
         audit.record("MARK_USER", "AppUser", saved.getId(), "Node " + standardNodeId + " marked as user " + trimmed,
                 Map.of("standardOrbatId", standardOrbatId, "standardNodeId", standardNodeId,
@@ -305,7 +311,7 @@ public class UserService {
      */
     @Transactional
     public AppUser updateMarked(Long standardOrbatId, String standardNodeId, String name, String password,
-            List<Long> roleIds, Long themeId, Boolean clearTheme) {
+            List<Long> roleIds, Long themeId, Boolean clearTheme, String iconPath, Boolean clearIcon) {
         StandardOrbat orbat = markedOrbat(standardOrbatId);
         AppUser user = users.findByStandardOrbatIdAndStandardNodeId(standardOrbatId, standardNodeId)
                 .orElseThrow(() -> new NotFoundException("This node is not marked as a user."));
@@ -341,6 +347,7 @@ public class UserService {
             allotment.requireAllottableToUser(themeId, user.getId());
             user.setThemeId(themeId);
         }
+        applyIcon(user, iconPath, clearIcon, null);
         AppUser saved = users.save(user);
         if (revoke) {
             revokeSessions(saved.getId());
@@ -360,6 +367,40 @@ public class UserService {
 
     private AppUser find(Long id) {
         return users.findById(id).orElseThrow(() -> new NotFoundException("User not found."));
+    }
+
+    /** A blank path means no avatar. A chosen path must be a symbol already in the asset store. */
+    private String checkedIcon(String iconPath) {
+        if (iconPath == null || iconPath.isBlank()) {
+            return null;
+        }
+        String path = iconPath.trim();
+        try {
+            icons.read(path);
+        } catch (RuntimeException exception) {
+            throw new BadRequestException("Choose a symbol from asset management.");
+        }
+        return path;
+    }
+
+    private void applyIcon(AppUser user, String iconPath, Boolean clearIcon, Map<String, Object> changed) {
+        if (Boolean.TRUE.equals(clearIcon) && iconPath != null && !iconPath.isBlank()) {
+            throw new BadRequestException("Clear the symbol or choose a new one.");
+        }
+        if (Boolean.TRUE.equals(clearIcon)) {
+            user.setIconPath(null);
+            if (changed != null) {
+                changed.put("iconPath", null);
+            }
+            return;
+        }
+        if (iconPath != null) {
+            String next = checkedIcon(iconPath);
+            user.setIconPath(next);
+            if (changed != null) {
+                changed.put("iconPath", next);
+            }
+        }
     }
 
     /** A marked account administers the side of its standard ORBAT, until the node is unmarked. */

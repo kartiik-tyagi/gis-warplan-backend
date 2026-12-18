@@ -28,4 +28,6 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
     List<AppUser> findByActiveTrueOrderByNameAsc();
 
     long countByThemeId(Long themeId);
+
+    boolean existsByIconPath(String iconPath);
 }

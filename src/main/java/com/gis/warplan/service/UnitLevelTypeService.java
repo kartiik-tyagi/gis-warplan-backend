@@ -204,15 +204,21 @@ public class UnitLevelTypeService {
     /** Levels whose side and service scopes overlap the selection. Empty scope on either side = all. */
     @Transactional(readOnly = true)
     public List<UnitLevelType> choices(Collection<Long> sideIds, Collection<Long> services) {
-        Set<Long> selectedSides = normalizeIds(sideIds);
-        Set<Long> selectedServices = normalizeIds(services);
         List<UnitLevelType> matches = new ArrayList<>();
         for (UnitLevelType row : list()) {
-            if (sideMatches(row, selectedSides) && serviceMatches(row, selectedServices)) {
+            if (fitsScope(row, sideIds, services)) {
                 matches.add(row);
             }
         }
         return matches;
+    }
+
+    /** True when the level can be chosen for this node-type side and Force service selection. */
+    public boolean fitsScope(UnitLevelType row, Collection<Long> sideIds, Collection<Long> services) {
+        if (row == null) {
+            return false;
+        }
+        return sideMatches(row, normalizeIds(sideIds)) && serviceMatches(row, normalizeIds(services));
     }
 
     private static boolean sideMatches(UnitLevelType row, Set<Long> selectedSides) {

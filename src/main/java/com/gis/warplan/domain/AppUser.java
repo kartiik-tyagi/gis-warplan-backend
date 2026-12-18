@@ -36,6 +36,10 @@ public class AppUser {
 
     private Long themeId;
 
+    /** Optional symbol storage key used as this account's avatar. */
+    @Column(length = 300)
+    private String iconPath;
+
     private Long standardOrbatId;
 
     @Column(length = 120)

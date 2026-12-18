@@ -27,6 +27,7 @@ import com.gis.warplan.domain.Asset;
 import com.gis.warplan.domain.AssetKind;
 import com.gis.warplan.domain.AssetManagement;
 import com.gis.warplan.domain.Side;
+import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.AssetRepository;
 import com.gis.warplan.repository.MapLayerRepository;
 import com.gis.warplan.repository.MoonPhaseRepository;
@@ -77,12 +78,13 @@ public class AssetService {
     private final VulnerabilityRepository vulnerabilities;
     private final MoonPhaseRepository moonPhases;
     private final MapLayerRepository mapLayers;
+    private final AppUserRepository users;
     private final AccessService access;
 
     public AssetService(AssetRepository assets, AssetManagementService settings, NodeTypeRepository nodeTypes,
             SideRepository sides, ScenarioRepository scenarios, RmExecutiveDirectiveRepository directives,
             NationalMilitaryAimRepository aims, VulnerabilityRepository vulnerabilities, MoonPhaseRepository moonPhases,
-            MapLayerRepository mapLayers, AccessService access) {
+            MapLayerRepository mapLayers, AppUserRepository users, AccessService access) {
         this.assets = assets;
         this.settings = settings;
         this.nodeTypes = nodeTypes;
@@ -93,6 +95,7 @@ public class AssetService {
         this.vulnerabilities = vulnerabilities;
         this.moonPhases = moonPhases;
         this.mapLayers = mapLayers;
+        this.users = users;
         this.access = access;
     }
 
@@ -365,7 +368,8 @@ public class AssetService {
         if (asset.getKind() != AssetKind.APPLICATION) {
             String key = asset.getStorageKey();
             if (nodeTypes.existsByIconPath(key) || sides.existsByIcon(key) || vulnerabilities.existsByIconPath(key)
-                    || moonPhases.existsByIcon(key) || mapLayers.existsByFootprintIcon(key)) {
+                    || moonPhases.existsByIcon(key) || mapLayers.existsByFootprintIcon(key)
+                    || users.existsByIconPath(key)) {
                 log.warn("asset.delete_rejected id={} reason=in_use", id);
                 throw new ConflictException("This file is still used as a symbol.");
             }
