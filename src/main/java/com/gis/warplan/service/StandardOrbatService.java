@@ -48,10 +48,13 @@ public class StandardOrbatService {
     private final ObjectMapper objectMapper;
     private final DomainEventPublisher realtime;
     private final ForceServiceLookup forceServices;
+    private final RootCatalogueService rootCatalogue;
+    private final MiscCatalogueValidator miscCatalogues;
 
     public StandardOrbatService(StandardOrbatRepository orbats, SideRepository sides, OrbatSupport support,
             AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime,
-            ForceServiceLookup forceServices) {
+            ForceServiceLookup forceServices, RootCatalogueService rootCatalogue,
+            MiscCatalogueValidator miscCatalogues) {
         this.orbats = orbats;
         this.sides = sides;
         this.support = support;
@@ -60,6 +63,8 @@ public class StandardOrbatService {
         this.objectMapper = objectMapper;
         this.realtime = realtime;
         this.forceServices = forceServices;
+        this.rootCatalogue = rootCatalogue;
+        this.miscCatalogues = miscCatalogues;
     }
 
     @Transactional(readOnly = true)
@@ -87,13 +92,13 @@ public class StandardOrbatService {
         if (!existing.isEmpty()) {
             return new Created(existing.get(0), false);
         }
+        rootCatalogue.ensureSide();
         return new Created(createRootIfAbsent(side), true);
     }
 
     /**
      * Inserts the side root when the side has no standard ORBAT. Callers have already checked access.
-     * Returns the existing row when one is already there. When {@code required} is false and the SIDE
-     * node type is missing, the side is left without an ORBAT.
+     * Returns the existing row when one is already there. The SIDE node type must already exist.
      */
     @Transactional
     public StandardOrbat createRootIfAbsent(Side side) {
@@ -155,6 +160,9 @@ public class StandardOrbatService {
             access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
         }
         if (metadata != null) {
+            if (!sameJson(mapOf(stdOf(orbat.getMetadata()).get("misc")), mapOf(stdOf(metadata).get("misc")))) {
+                metadata = miscCatalogues.validateMetadata(sideId, metadata);
+            }
             validateArsenalServices(metadata);
             requireMetadataPermissions(orbat.getMetadata(), metadata);
         }

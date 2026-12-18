@@ -27,7 +27,6 @@ import com.gis.warplan.repository.AllianceMemberRepository;
 import com.gis.warplan.repository.AppUserRepository;
 import com.gis.warplan.repository.GameRepository;
 import com.gis.warplan.repository.PlayingOrbatRepository;
-import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.SideRepository;
 import com.gis.warplan.security.UserPrincipal;
 import com.gis.warplan.realtime.Audience;
@@ -45,7 +44,6 @@ public class PlayingOrbatService {
     private static final Logger log = LogManager.getLogger(PlayingOrbatService.class);
 
     private final PlayingOrbatRepository playingOrbats;
-    private final StandardOrbatRepository standardOrbats;
     private final GameRepository games;
     private final SideRepository sides;
     private final AllianceMemberRepository allianceMembers;
@@ -56,13 +54,15 @@ public class PlayingOrbatService {
     private final AuditService audit;
     private final ActivationService activation;
     private final DomainEventPublisher realtime;
+    private final RootCatalogueService rootCatalogue;
+    private final StandardOrbatService standardOrbatService;
 
-    public PlayingOrbatService(PlayingOrbatRepository playingOrbats, StandardOrbatRepository standardOrbats,
+    public PlayingOrbatService(PlayingOrbatRepository playingOrbats,
             GameRepository games, SideRepository sides, AllianceMemberRepository allianceMembers,
             AppUserRepository users, SideService sideService, OrbatSupport support, AccessService access,
-            AuditService audit, ActivationService activation, DomainEventPublisher realtime) {
+            AuditService audit, ActivationService activation, DomainEventPublisher realtime,
+            RootCatalogueService rootCatalogue, StandardOrbatService standardOrbatService) {
         this.playingOrbats = playingOrbats;
-        this.standardOrbats = standardOrbats;
         this.games = games;
         this.sides = sides;
         this.allianceMembers = allianceMembers;
@@ -73,6 +73,8 @@ public class PlayingOrbatService {
         this.audit = audit;
         this.activation = activation;
         this.realtime = realtime;
+        this.rootCatalogue = rootCatalogue;
+        this.standardOrbatService = standardOrbatService;
     }
 
     @Transactional(readOnly = true)
@@ -258,6 +260,8 @@ public class PlayingOrbatService {
             requireAvailable(gameId, member);
             memberSides.add(member);
         }
+        rootCatalogue.ensureSide();
+        rootCatalogue.ensureAlliance();
         Map<Long, StandardOrbat> standards = new HashMap<>();
         for (Side member : memberSides) {
             standards.put(member.getId(), standardOrbat(member));
@@ -278,7 +282,7 @@ public class PlayingOrbatService {
 
         Long allianceTypeId = support.idOf(NodeTypeService.CODE_ALLIANCE);
         if (allianceTypeId == null) {
-            throw new BadRequestException("Import or create node type ALLIANCE first.");
+            throw new BadRequestException("The ALLIANCE node type could not be created.");
         }
         Map<String, Object> root = OrbatSupport.rootNode(alliance.getName(), alliance.getId(), allianceTypeId);
         List<Map<String, Object>> nodes = new ArrayList<>();
@@ -408,11 +412,12 @@ public class PlayingOrbatService {
     }
 
     private StandardOrbat standardOrbat(Side side) {
-        List<StandardOrbat> found = standardOrbats.findBySideId(side.getId());
-        if (found.isEmpty()) {
+        rootCatalogue.ensureSide();
+        StandardOrbat created = standardOrbatService.createRootIfAbsent(side);
+        if (created == null) {
             throw new BadRequestException("Side " + side.getName() + " has no standard ORBAT.");
         }
-        return found.get(0);
+        return created;
     }
 
     private static String status(Map<String, Object> metadata) {

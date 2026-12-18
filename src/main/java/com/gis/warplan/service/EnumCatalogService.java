@@ -346,6 +346,26 @@ public class EnumCatalogService {
         }
     }
 
+    /**
+     * True when the choice exists, is active, and belongs to {@code sideId} on a side list.
+     * Used by Standard Data catalogue validation; it does not apply Manage-enums list access.
+     */
+    @Transactional(readOnly = true)
+    public boolean choiceUsable(String listKey, Long id, Long sideId) {
+        ListDef list = EnumCatalog.find(listKey).orElse(null);
+        if (list == null || id == null) {
+            return false;
+        }
+        EnumMutable row = find(list, id);
+        if (row == null || !row.isActive()) {
+            return false;
+        }
+        if (list.sideSpecific() && (sideId == null || !sideId.equals(row.getSideId()))) {
+            return false;
+        }
+        return true;
+    }
+
     private EnumMutable find(ListDef list, Long id) {
         if (id == null) {
             return null;

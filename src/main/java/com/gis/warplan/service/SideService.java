@@ -45,12 +45,14 @@ public class SideService {
     private final RmExecutiveDirectiveService directives;
     private final NationalMilitaryAimService aims;
     private final AssetService assets;
+    private final RootCatalogueService rootCatalogue;
 
     public SideService(SideRepository sides, StandardOrbatRepository standardOrbats,
             PlayingOrbatRepository playingOrbats, AllianceMemberRepository allianceMembers, AppUserRepository users,
             ThemeAllotmentService allotment, IconService icons, AccessService access, AuditService audit,
             StandardOrbatService standardOrbatService, EnumCatalogService enums,
-            RmExecutiveDirectiveService directives, NationalMilitaryAimService aims, AssetService assets) {
+            RmExecutiveDirectiveService directives, NationalMilitaryAimService aims, AssetService assets,
+            RootCatalogueService rootCatalogue) {
         this.sides = sides;
         this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
@@ -65,6 +67,7 @@ public class SideService {
         this.directives = directives;
         this.aims = aims;
         this.assets = assets;
+        this.rootCatalogue = rootCatalogue;
     }
 
     @Transactional(readOnly = true)
@@ -88,9 +91,9 @@ public class SideService {
     }
 
     /**
-     * Creates a side. A standard-ORBAT root is added when the SIDE node type exists. Alliances are created through the game
-     * alliance endpoint. A theme is required and must be free. {@code country} is optional association
-     * with a real-world country and must be unique when set.
+     * Creates a side and its standard-ORBAT root. The SIDE node type and Side unit level are created when missing.
+     * Alliances are created through the game alliance endpoint. A theme is required and must be free.
+     * {@code country} is optional association with a real-world country and must be unique when set.
      */
     @Transactional
     public Side create(String name, String description, String colour, String icon, Long themeId, Country country) {
@@ -100,7 +103,8 @@ public class SideService {
         Side side = build(new Side(), KIND_SIDE, name, description, colour, icon, themeId, country);
         Side saved = sides.saveAndFlush(side);
         assets.ensureSideFolders(saved);
-        standardOrbatService.createRootIfAbsent(saved, false);
+        rootCatalogue.ensureSide();
+        standardOrbatService.createRootIfAbsent(saved);
         log.info("side.created id={} name={}", saved.getId(), saved.getName());
         audit.record("CREATE", "Side", saved.getId(), "Side " + saved.getName() + " created",
                 Map.of("themeId", String.valueOf(saved.getThemeId())));
