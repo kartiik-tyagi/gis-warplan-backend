@@ -311,6 +311,12 @@ public class GeoServerRestClient {
         return exists(connection, "/layers/" + enc(qualifiedName) + ".json");
     }
 
+    /** True when GeoServer stores this layer as a raster coverage rather than a vector feature type. */
+    public boolean isCoverage(Connection connection, String qualifiedName) {
+        String path = resourceJsonPath(connection, qualifiedName);
+        return path.contains("/coverages/");
+    }
+
     /**
      * Lat/lon box from the layer's feature type or coverage. Empty when GeoServer has none.
      */

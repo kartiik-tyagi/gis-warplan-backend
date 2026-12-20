@@ -70,11 +70,23 @@ public class MapElevationService {
             log.warn("map.elevation.layer_unavailable id={}", view.getElevationLayerId());
             return new Sample(null, null);
         }
-        Double value = query(server.getWmsUrl(), layer.getWmsLayers(), latitude, longitude, view.getElevationAttribute());
+        return sampleLayer(layer, server, latitude, longitude, view.getElevationAttribute(), view.isElevationPositiveUp());
+    }
+
+    public Sample sampleLayer(MapLayer layer, GisServer server, double latitude, double longitude, String attribute,
+            boolean positiveUp) {
+        if (layer == null || server == null || server.getWmsUrl() == null) {
+            return new Sample(null, null);
+        }
+        Double value = query(server.getWmsUrl(), layer.getWmsLayers(), latitude, longitude, attribute);
         if (value == null) {
             return new Sample(null, null);
         }
-        if (view.isElevationPositiveUp()) {
+        return classify(value, positiveUp);
+    }
+
+    public static Sample classify(double value, boolean positiveUp) {
+        if (positiveUp) {
             if (value < 0) {
                 return new Sample(Math.abs(value), "depth");
             }
@@ -84,6 +96,16 @@ public class MapElevationService {
             return new Sample(value, "depth");
         }
         return new Sample(Math.abs(value), "height");
+    }
+
+    public static Double heightMeters(Sample sample) {
+        if (sample == null || sample.meters() == null) {
+            return null;
+        }
+        if ("depth".equals(sample.kind())) {
+            return -Math.abs(sample.meters());
+        }
+        return sample.meters();
     }
 
     private Double query(String wmsUrl, String layerName, double latitude, double longitude, String attribute) {

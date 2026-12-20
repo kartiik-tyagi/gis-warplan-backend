@@ -41,6 +41,7 @@ public final class FunctionalityCodes {
     public static final String VIEW_NATIONAL_AIM = "VIEW_NATIONAL_AIM";
     public static final String MANAGE_VA_VP = "MANAGE_VA_VP";
     public static final String VIEW_VA_VP = "VIEW_VA_VP";
+    public static final String DEPLOY_RADAR_SAGW = "DEPLOY_RADAR_SAGW";
     public static final String MANAGE_ICONS = "MANAGE_ICONS";
     public static final String VIEW_AUDIT = "VIEW_AUDIT";
     public static final String CHOOSE_THEME = "CHOOSE_THEME";
@@ -79,6 +80,7 @@ public final class FunctionalityCodes {
             VIEW_NATIONAL_AIM,
             MANAGE_VA_VP,
             VIEW_VA_VP,
+            DEPLOY_RADAR_SAGW,
             MANAGE_ICONS,
             VIEW_AUDIT,
             CHOOSE_THEME);

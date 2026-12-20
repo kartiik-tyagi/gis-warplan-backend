@@ -97,6 +97,7 @@ public class DomainSeedRunner implements ApplicationRunner {
             Map.entry(FunctionalityCodes.VIEW_NATIONAL_AIM, "View national and military aim"),
             Map.entry(FunctionalityCodes.MANAGE_VA_VP, "Manage VA/VP"),
             Map.entry(FunctionalityCodes.VIEW_VA_VP, "View VA/VP"),
+            Map.entry(FunctionalityCodes.DEPLOY_RADAR_SAGW, "Deploy radar and SAGW"),
             Map.entry(FunctionalityCodes.MANAGE_ICONS, "Manage assets"),
             Map.entry(FunctionalityCodes.VIEW_AUDIT, "View audit"),
             Map.entry(FunctionalityCodes.CHOOSE_THEME, "Choose theme"));

@@ -23,6 +23,7 @@ import com.gis.warplan.domain.GisServer;
 import com.gis.warplan.domain.MapLayer;
 import com.gis.warplan.domain.MapViewDefaults;
 import com.gis.warplan.service.AccessService;
+import com.gis.warplan.service.DemLayerService;
 import com.gis.warplan.service.MapCatalogService;
 import com.gis.warplan.service.MapElevationService;
 import com.gis.warplan.service.MapLayerGroupService;
@@ -47,14 +48,17 @@ public class MapController {
     private final MapLayerGroupService groups;
     private final AccessService access;
     private final com.gis.warplan.service.GeoServerConnectionService geoConnections;
+    private final DemLayerService dem;
 
     public MapController(MapCatalogService catalog, MapElevationService elevation, MapLayerGroupService groups,
-            AccessService access, com.gis.warplan.service.GeoServerConnectionService geoConnections) {
+            AccessService access, com.gis.warplan.service.GeoServerConnectionService geoConnections,
+            DemLayerService dem) {
         this.catalog = catalog;
         this.elevation = elevation;
         this.groups = groups;
         this.access = access;
         this.geoConnections = geoConnections;
+        this.dem = dem;
     }
 
     @GetMapping("/config")
@@ -190,6 +194,18 @@ public class MapController {
         return new ElevationResponse(sample.meters(), sample.kind());
     }
 
+    @GetMapping("/dem-layers")
+    public List<Map<String, Object>> demLayers() {
+        access.requireAnyFunctionality(FunctionalityCodes.DEPLOY_RADAR_SAGW, FunctionalityCodes.MANAGE_MAP);
+        return dem.listVerified();
+    }
+
+    @PostMapping("/layers/{id}/verify-dem")
+    public DemLayerService.Verification verifyDem(@PathVariable Long id) {
+        access.requireAnyFunctionality(FunctionalityCodes.DEPLOY_RADAR_SAGW, FunctionalityCodes.MANAGE_MAP);
+        return dem.verify(id);
+    }
+
     @GetMapping("/view-defaults")
     public MapViewDefaultsResponse getViewDefaults() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
@@ -199,6 +215,9 @@ public class MapController {
     @PutMapping("/view-defaults")
     public MapViewDefaultsResponse updateViewDefaults(@Valid @RequestBody MapViewDefaultsRequest request) {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        if (request.elevationLayerId() != null) {
+            dem.requireDem(request.elevationLayerId());
+        }
         return MapViewDefaultsResponse.of(catalog.updateViewDefaults(request.centerLon(), request.centerLat(),
                 request.zoom(), request.minZoom(), request.maxZoom(), request.defaultGisServerId(), request.dataCrs(),
                 request.viewCrs(), request.elevationLayerId(), request.elevationAttribute(), request.elevationPositiveUp()));

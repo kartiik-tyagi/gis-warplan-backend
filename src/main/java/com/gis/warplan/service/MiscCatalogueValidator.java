@@ -115,6 +115,7 @@ public class MiscCatalogueValidator {
                     prefix + "elevationCoverageDeg", "Elevation Coverage", null, null, errors));
             cleaned.put("maxHeightM", optionalNumber(row.get("maxHeightM"), prefix + "maxHeightM", "Max Height", 0d, null, errors));
             cleaned.put("maxRangeM", optionalNumber(row.get("maxRangeM"), prefix + "maxRangeM", "Max Range", 0d, null, errors));
+            cleaned.put("antennaHeightM", optionalNumber(row.get("antennaHeightM"), prefix + "antennaHeightM", "Antenna Height", 0d, null, errors));
             cleaned.put("recuperable", Boolean.TRUE.equals(row.get("recuperable")) || "true".equals(String.valueOf(row.get("recuperable"))));
             cleaned.put("mobile", Boolean.TRUE.equals(row.get("mobile")) || "true".equals(String.valueOf(row.get("mobile"))));
             next.add(cleaned);
@@ -136,6 +137,7 @@ public class MiscCatalogueValidator {
             cleaned.put("pk1000To3000", optionalNumber(row.get("pk1000To3000"), prefix + "pk1000To3000", "Kill Probability 1000-3000 M", 0d, 1d, errors));
             cleaned.put("pk300To1000", optionalNumber(row.get("pk300To1000"), prefix + "pk300To1000", "Kill Probability 300-1000 M", 0d, 1d, errors));
             cleaned.put("pkBelow300", optionalNumber(row.get("pkBelow300"), prefix + "pkBelow300", "Kill Probability Below 300 M", 0d, 1d, errors));
+            cleaned.put("antennaHeightM", optionalNumber(row.get("antennaHeightM"), prefix + "antennaHeightM", "Antenna Height", 0d, null, errors));
             next.add(cleaned);
         }
         return next;

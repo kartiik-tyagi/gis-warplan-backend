@@ -77,6 +77,7 @@ public class StandardOrbatService {
         codes.add(FunctionalityCodes.MANAGE_ALLIANCE);
         codes.add(FunctionalityCodes.MANAGE_USERS);
         codes.addAll(FunctionalityCodes.STANDARD_DATA_BOOKS);
+        codes.add(FunctionalityCodes.DEPLOY_RADAR_SAGW);
         access.requireAnyFunctionality(codes.toArray(String[]::new));
         side(sideId);
         access.requireOrbatSideAccess(sideId);
