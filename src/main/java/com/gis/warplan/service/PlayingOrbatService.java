@@ -56,12 +56,17 @@ public class PlayingOrbatService {
     private final DomainEventPublisher realtime;
     private final RootCatalogueService rootCatalogue;
     private final StandardOrbatService standardOrbatService;
+    private final LandResourceValidator landResources;
+    private final com.gis.warplan.repository.StandardOrbatRepository standardOrbats;
 
     public PlayingOrbatService(PlayingOrbatRepository playingOrbats,
             GameRepository games, SideRepository sides, AllianceMemberRepository allianceMembers,
             AppUserRepository users, SideService sideService, OrbatSupport support, AccessService access,
             AuditService audit, ActivationService activation, DomainEventPublisher realtime,
-            RootCatalogueService rootCatalogue, StandardOrbatService standardOrbatService) {
+            RootCatalogueService rootCatalogue, StandardOrbatService standardOrbatService,
+            LandResourceValidator landResources, com.gis.warplan.repository.StandardOrbatRepository standardOrbats) {
+        this.landResources = landResources;
+        this.standardOrbats = standardOrbats;
         this.playingOrbats = playingOrbats;
         this.games = games;
         this.sides = sides;
@@ -176,6 +181,11 @@ public class PlayingOrbatService {
         merged.put("status", status);
         if (orbatJson != null) {
             support.validate(orbatJson);
+            List<Map<String, Object>> arsenals = new ArrayList<>();
+            for (com.gis.warplan.domain.StandardOrbat standard : standardOrbats.findAll()) {
+                arsenals.add(standard.getMetadata());
+            }
+            landResources.validateNodesAgainstAllArsenals(orbatJson, arsenals);
             orbat.setOrbatJson(orbatJson);
         }
         orbat.setMetadata(merged);

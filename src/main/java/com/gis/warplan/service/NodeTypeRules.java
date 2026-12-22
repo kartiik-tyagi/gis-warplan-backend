@@ -14,7 +14,9 @@ import com.gis.warplan.web.BadRequestException;
  * Turns a node-type properties document into the shape ORBAT reads:
  * {@code root}, optional {@code parents} (accepted on CSV; ignored for placement),
  * {@code fields}, optional {@code sides}, optional {@code services} (Force service ids),
- * and required {@code level} (Unit Level Type id) on API saves.
+ * optional {@code landUnitResources}, and required {@code level} (Unit Level Type id) on API saves.
+ * A missing {@code landUnitResources} on a type whose services include Land, or on a type
+ * available to all services, means the type has land unit resources.
  * Empty or missing {@code sides}/{@code services} means all sides / all services.
  */
 public final class NodeTypeRules {
@@ -31,7 +33,9 @@ public final class NodeTypeRules {
     private static final int MAX_ERRORS = 48;
     private static final Pattern KEY = Pattern.compile("^[a-z][a-z0-9_]*$");
     private static final Pattern CODE = Pattern.compile("^[A-Z][A-Z0-9_]*$");
-    private static final Set<String> PROPERTY_KEYS = Set.of("root", "parents", "fields", "sides", "services", "level");
+    public static final String LAND_UNIT_RESOURCES = "landUnitResources";
+    private static final Set<String> PROPERTY_KEYS = Set.of(
+            "root", "parents", "fields", "sides", "services", "level", LAND_UNIT_RESOURCES);
     private static final Set<String> FIELD_KEYS = Set.of("key", "label", "type", "required", "options");
     private static final Set<String> TYPES = Set.of("text", "number", "choice");
     private static final Set<String> RESERVED = Set.of(
@@ -75,6 +79,14 @@ public final class NodeTypeRules {
         List<Long> sides = readSides(incoming.get("sides"), knownSideIds, errors);
         List<Long> services = readServices(incoming.get("services"), knownServiceIds, activeServiceIds, errors);
         Long level = readLevel(incoming.get("level"), knownLevelIds, requireLevel, errors);
+        Boolean landUnitResources = null;
+        if (incoming.containsKey(LAND_UNIT_RESOURCES) && incoming.get(LAND_UNIT_RESOURCES) != null) {
+            if (!(incoming.get(LAND_UNIT_RESOURCES) instanceof Boolean flag)) {
+                put(errors, "properties." + LAND_UNIT_RESOURCES, "Must be true or false.");
+            } else {
+                landUnitResources = flag;
+            }
+        }
         if (!errors.isEmpty()) {
             throw new BadRequestException("The node type properties are not valid.", errors);
         }
@@ -93,7 +105,33 @@ public final class NodeTypeRules {
         if (level != null) {
             stored.put("level", level);
         }
+        if (landUnitResources != null) {
+            stored.put(LAND_UNIT_RESOURCES, landUnitResources);
+        }
         return stored;
+    }
+
+    /**
+     * Land unit resources apply when Force services are empty (all services) or include Land.
+     * Side scope is ignored.
+     */
+    public static boolean landResourcesEligible(Map<String, Object> properties, Long landServiceId) {
+        List<Long> services = servicesOf(properties);
+        if (services.isEmpty()) {
+            return true;
+        }
+        return landServiceId != null && services.contains(landServiceId);
+    }
+
+    /** Checked state. A missing flag on an eligible type means checked. */
+    public static boolean hasLandUnitResources(Map<String, Object> properties, Long landServiceId) {
+        if (!landResourcesEligible(properties, landServiceId)) {
+            return false;
+        }
+        if (properties != null && properties.get(LAND_UNIT_RESOURCES) instanceof Boolean flag) {
+            return flag;
+        }
+        return true;
     }
 
     public static Map<String, Object> defaults() {

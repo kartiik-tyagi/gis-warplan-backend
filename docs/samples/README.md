@@ -10,7 +10,7 @@ Create **Force service** rows (at least Air, Land, and Naval) and **Unit Level T
 
 ## Columns
 
-`code,name,description,icon_path,root,parents,sides,services,level,fields_json`
+`code,name,description,icon_path,root,parents,sides,services,level,fields_json,land_unit_resources`
 
 - `code` — letters, numbers, and underscores, starting with a letter. Stored in uppercase.
 - `root` — `true` or `false`. Depth 0 is allowed only when Root Type is on.
@@ -20,6 +20,7 @@ Create **Force service** rows (at least Air, Land, and Naval) and **Unit Level T
 - `level` — Unit Level Type name. Required. Missing or unknown names fail the row.
 - `fields_json` — JSON list of attributes: `key`, `label`, `type` (`text`, `number`, or `choice`), `required`, and `options` for a choice.
 - `icon_path` — an icon already stored in the application (`square.svg`, `circle.svg`, and `triangle.svg` ship with the app), or blank.
+- `land_unit_resources` — optional `true` or `false` for Has Land Unit Resources. Blank, or a file without this column, keeps an existing choice; otherwise an eligible type defaults to checked. Older files without this column still import.
 
 Tree depth starts at 0. Unit-level min is the deepest allowed depth. Max is the shallowest allowed depth. Max empty with min 88 allows depths 1 through 88. If both are set, max must be less than or equal to min.
 

@@ -37,6 +37,7 @@ public class AssetCatalogRunner implements ApplicationRunner {
             Map<String, String> labels = settings.flattenLabels();
             assets.ensureLayout();
             assets.scanCatalog(labels);
+            assets.retainOriginalFileNames();
             assets.labelIfBlank("Shared/Symbols/moon-new.svg", "New moon");
             assets.labelIfBlank("Shared/Symbols/moon-waxing-crescent.svg", "Waxing crescent");
             assets.labelIfBlank("Shared/Symbols/moon-first-quarter.svg", "First quarter");

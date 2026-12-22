@@ -19,6 +19,7 @@ import java.util.TreeMap;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +34,8 @@ import com.gis.warplan.repository.MapLayerRepository;
 import com.gis.warplan.repository.MoonPhaseRepository;
 import com.gis.warplan.repository.NationalMilitaryAimRepository;
 import com.gis.warplan.repository.NodeTypeRepository;
+import com.gis.warplan.repository.PlayingOrbatRepository;
+import com.gis.warplan.repository.StandardOrbatRepository;
 import com.gis.warplan.repository.RmExecutiveDirectiveRepository;
 import com.gis.warplan.repository.ScenarioRepository;
 import com.gis.warplan.repository.SideRepository;
@@ -80,11 +83,18 @@ public class AssetService {
     private final MapLayerRepository mapLayers;
     private final AppUserRepository users;
     private final AccessService access;
+    private final JdbcTemplate jdbc;
+    private final StandardOrbatRepository standardOrbats;
+    private final PlayingOrbatRepository playingOrbats;
 
     public AssetService(AssetRepository assets, AssetManagementService settings, NodeTypeRepository nodeTypes,
             SideRepository sides, ScenarioRepository scenarios, RmExecutiveDirectiveRepository directives,
             NationalMilitaryAimRepository aims, VulnerabilityRepository vulnerabilities, MoonPhaseRepository moonPhases,
-            MapLayerRepository mapLayers, AppUserRepository users, AccessService access) {
+            MapLayerRepository mapLayers, AppUserRepository users, AccessService access, JdbcTemplate jdbc,
+            StandardOrbatRepository standardOrbats, PlayingOrbatRepository playingOrbats) {
+        this.jdbc = jdbc;
+        this.standardOrbats = standardOrbats;
+        this.playingOrbats = playingOrbats;
         this.assets = assets;
         this.settings = settings;
         this.nodeTypes = nodeTypes;
@@ -236,12 +246,12 @@ public class AssetService {
             log.info("asset.application_stored slot={} id={}", slot, created.getId());
             return created;
         }
-        String key = storageKey(AssetKind.APPLICATION, existing.getId(), prepared.extension(), Destination.sharedArea());
+        String key = unusedStorageKey(AssetKind.APPLICATION, existing.getId(), prepared.originalName(), prepared.extension(), Destination.sharedArea(), existing.getId());
         Path file = resolveKey(key);
         try {
             Files.createDirectories(file.getParent());
             Files.write(file, prepared.bytes(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            if (!key.equals(existing.getStorageKey())) {
+            if (!key.equalsIgnoreCase(existing.getStorageKey())) {
                 Files.deleteIfExists(resolveKey(existing.getStorageKey()));
             }
         } catch (IOException exception) {
@@ -263,6 +273,10 @@ public class AssetService {
         Asset asset = assets.findByStorageKey(key).orElse(null);
         if (asset != null) {
             return readFile(asset);
+        }
+        Asset renamed = findRenamedNumericAsset(key);
+        if (renamed != null) {
+            return readFile(renamed);
         }
         return readLoose(key);
     }
@@ -553,7 +567,7 @@ public class AssetService {
             asset.setLabel(requireLabel(label));
         }
         Asset saved = assets.saveAndFlush(asset);
-        String key = unusedStorageKey(saved.getKind(), saved.getId(), prepared.extension(), destination);
+        String key = unusedStorageKey(saved.getKind(), saved.getId(), prepared.originalName(), prepared.extension(), destination, null);
         Path target = resolveKey(key);
         try {
             Files.createDirectories(target.getParent());
@@ -714,37 +728,239 @@ public class AssetService {
         return key;
     }
 
-    private String unusedStorageKey(AssetKind kind, Long id, String extension, Destination destination) {
-        String key = storageKey(kind, id, extension, destination);
-        if (!assets.existsByStorageKey(key) && !Files.exists(resolveKey(key))) {
+    /**
+     * Stores the file under its original name. If that name is already used by another file
+     * in the same folder, a numeric suffix is added before the extension: name-2.ext.
+     */
+    private String unusedStorageKey(AssetKind kind, Long id, String originalName, String extension,
+            Destination destination, Long reusableId) {
+        String folder = storageFolder(kind, destination);
+        String fileName = diskFileName(originalName, extension);
+        String key = folder + "/" + fileName;
+        if (keyAvailable(key, reusableId)) {
             return key;
         }
-        String suffix = extension == null || extension.isBlank() ? "bin" : extension;
-        int n = 2;
-        String folder = key.substring(0, key.lastIndexOf('/'));
-        String candidate = folder + "/" + id + "-" + n + "." + suffix;
-        while (assets.existsByStorageKey(candidate) || Files.exists(resolveKey(candidate))) {
-            n++;
-            candidate = folder + "/" + id + "-" + n + "." + suffix;
-            if (n > 1000) {
-                throw new UnavailableException("The asset folder could not be written.");
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String suffix = dot > 0 ? fileName.substring(dot) : "";
+        for (int n = 2; n <= 1000; n++) {
+            String candidate = folder + "/" + base + "-" + n + suffix;
+            if (keyAvailable(candidate, reusableId)) {
+                return candidate;
             }
         }
-        return candidate;
+        throw new UnavailableException("The asset folder could not be written.");
     }
 
-    private String storageKey(AssetKind kind, Long id, String extension, Destination destination) {
-        String folder;
-        if (kind == AssetKind.APPLICATION) {
-            folder = AssetLayout.SHARED + "/" + AssetLayout.APPLICATION;
-        } else {
-            Destination dest = destination == null ? Destination.sharedArea() : destination;
-            folder = dest.shared()
-                    ? AssetLayout.SHARED + "/" + AssetLayout.kindFolder(kind)
-                    : folderOf(dest.sideId()) + "/" + AssetLayout.kindFolder(kind);
+    private boolean keyAvailable(String key, Long reusableId) {
+        Asset owner = assets.findByStorageKey(key).orElse(null);
+        if (owner != null) {
+            return reusableId != null && reusableId.equals(owner.getId());
         }
-        String suffix = extension == null || extension.isBlank() ? "bin" : extension;
-        return folder + "/" + id + "." + suffix;
+        Path path = resolveKey(key);
+        if (!Files.exists(path)) {
+            Path parent = path.getParent();
+            if (parent != null && Files.isDirectory(parent)) {
+                String wanted = path.getFileName().toString();
+                try (var entries = Files.list(parent)) {
+                    boolean sameName = entries.anyMatch(entry -> entry.getFileName().toString().equalsIgnoreCase(wanted));
+                    if (sameName) {
+                        return false;
+                    }
+                } catch (IOException exception) {
+                    return false;
+                }
+            }
+            return key.length() <= 300;
+        }
+        return reusableId != null && Files.isRegularFile(path)
+                && assets.findById(reusableId).map(asset -> key.equals(asset.getStorageKey())).orElse(false);
+    }
+
+    private static String diskFileName(String originalName, String extension) {
+        String name = originalName == null ? "" : originalName.trim();
+        if (name.isBlank()) {
+            String suffix = extension == null || extension.isBlank() ? "bin" : extension;
+            name = "file." + suffix;
+        }
+        name = name.replaceAll("[<>:\"/\\\\|?*\\u0000-\\u001F]", "_");
+        name = name.replaceAll("[. ]+$", "");
+        if (name.isBlank()) {
+            name = "file";
+        }
+        String stem = name;
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            stem = name.substring(0, dot);
+        }
+        if (stem.matches("(?i)CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")) {
+            name = "_" + name;
+        }
+        return name;
+    }
+
+    private String storageFolder(AssetKind kind, Destination destination) {
+        if (kind == AssetKind.APPLICATION) {
+            return AssetLayout.SHARED + "/" + AssetLayout.APPLICATION;
+        }
+        Destination dest = destination == null ? Destination.sharedArea() : destination;
+        return dest.shared()
+                ? AssetLayout.SHARED + "/" + AssetLayout.kindFolder(kind)
+                : folderOf(dest.sideId()) + "/" + AssetLayout.kindFolder(kind);
+    }
+
+    /**
+     * Renames files that were stored under their numeric id so each file on disk keeps the name it was uploaded with.
+     * References that still point at the old numeric path are updated to the new path.
+     */
+    @Transactional
+    public void retainOriginalFileNames() {
+        Map<String, String> renamed = new LinkedHashMap<>();
+        for (Asset asset : assets.findAll()) {
+            String oldKey = asset.getStorageKey();
+            if (oldKey == null || asset.getId() == null || asset.getOriginalName() == null || asset.getOriginalName().isBlank()) {
+                continue;
+            }
+            int slash = oldKey.lastIndexOf('/');
+            if (slash < 0) {
+                continue;
+            }
+            String fileName = oldKey.substring(slash + 1);
+            String id = String.valueOf(asset.getId());
+            if (!fileName.matches(java.util.regex.Pattern.quote(id) + "(-\\d+)?(\\.[^.]+)?")) {
+                continue;
+            }
+            String wanted = diskFileName(asset.getOriginalName(), extensionOf(asset.getOriginalName()));
+            if (fileName.equalsIgnoreCase(wanted)) {
+                continue;
+            }
+            String folder = oldKey.substring(0, slash);
+            String newKey = folder + "/" + wanted;
+            int dot = wanted.lastIndexOf('.');
+            String base = dot > 0 ? wanted.substring(0, dot) : wanted;
+            String suffix = dot > 0 ? wanted.substring(dot) : "";
+            int n = 2;
+            while (!keyAvailable(newKey, asset.getId())) {
+                newKey = folder + "/" + base + "-" + n + suffix;
+                n++;
+                if (n > 1000) {
+                    break;
+                }
+            }
+            if (n > 1000 || newKey.equals(oldKey) || newKey.length() > 300) {
+                continue;
+            }
+            try {
+                Path source = resolveKey(oldKey);
+                Path target = resolveKey(newKey);
+                if (Files.isRegularFile(source)) {
+                    Files.createDirectories(target.getParent());
+                    Files.move(source, target);
+                } else if (!Files.isRegularFile(target)) {
+                    log.warn("asset.rename_skipped key={} reason=missing", oldKey);
+                    continue;
+                }
+            } catch (IOException exception) {
+                log.warn("asset.rename_failed key={} reason={}", oldKey, exception.getMessage());
+                continue;
+            }
+            asset.setStorageKey(newKey);
+            assets.save(asset);
+            renamed.put(oldKey, newKey);
+            log.info("asset.renamed from={} to={}", oldKey, newKey);
+        }
+        if (!renamed.isEmpty()) {
+            updatePathReferences(renamed);
+        }
+    }
+
+    private void updatePathReferences(Map<String, String> renamed) {
+        String[][] columns = {
+                {"node_type", "icon_path"},
+                {"app_user", "icon_path"},
+                {"vulnerability", "icon_path"},
+                {"side", "icon"},
+                {"moon_phase", "icon"},
+                {"map_layer", "footprint_icon"},
+        };
+        renamed.forEach((oldKey, newKey) -> {
+            for (String[] column : columns) {
+                try {
+                    jdbc.update("UPDATE " + column[0] + " SET " + column[1] + " = ? WHERE " + column[1] + " = ?", newKey, oldKey);
+                } catch (RuntimeException exception) {
+                    log.warn("asset.reference_update_failed table={} reason={}", column[0], exception.getMessage());
+                }
+            }
+        });
+        try {
+            standardOrbats.findAll().forEach(row -> {
+                boolean changed = replaceJsonPaths(row.getOrbatJson(), renamed);
+                changed = replaceJsonPaths(row.getMetadata(), renamed) || changed;
+                if (changed) {
+                    standardOrbats.save(row);
+                }
+            });
+            playingOrbats.findAll().forEach(row -> {
+                boolean changed = replaceJsonPaths(row.getOrbatJson(), renamed);
+                changed = replaceJsonPaths(row.getMetadata(), renamed) || changed;
+                if (changed) {
+                    playingOrbats.save(row);
+                }
+            });
+        } catch (RuntimeException exception) {
+            log.warn("asset.reference_update_failed table=orbat reason={}", exception.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean replaceJsonPaths(Object value, Map<String, String> renamed) {
+        boolean changed = false;
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> writable = (Map<Object, Object>) map;
+            for (Map.Entry<Object, Object> entry : writable.entrySet()) {
+                Object current = entry.getValue();
+                if (current instanceof String text && renamed.containsKey(text)) {
+                    entry.setValue(renamed.get(text));
+                    changed = true;
+                } else {
+                    changed = replaceJsonPaths(current, renamed) || changed;
+                }
+            }
+        } else if (value instanceof List<?> list) {
+            List<Object> writable = (List<Object>) list;
+            for (int i = 0; i < writable.size(); i++) {
+                Object current = writable.get(i);
+                if (current instanceof String text && renamed.containsKey(text)) {
+                    writable.set(i, renamed.get(text));
+                    changed = true;
+                } else {
+                    changed = replaceJsonPaths(current, renamed) || changed;
+                }
+            }
+        }
+        return changed;
+    }
+
+    /** Old stored paths used the asset id as the file name. Keep those references readable after renaming. */
+    private Asset findRenamedNumericAsset(String key) {
+        int slash = key.lastIndexOf('/');
+        String fileName = slash < 0 ? key : key.substring(slash + 1);
+        String folder = slash < 0 ? "" : key.substring(0, slash + 1);
+        java.util.regex.Matcher match = java.util.regex.Pattern.compile("^(\\d+)(?:-\\d+)?\\.[^.]+$").matcher(fileName);
+        if (!match.matches() || Files.exists(resolveKey(key))) {
+            return null;
+        }
+        long id;
+        try {
+            id = Long.parseLong(match.group(1));
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+        Asset asset = assets.findById(id).orElse(null);
+        if (asset == null || asset.getStorageKey() == null || !asset.getStorageKey().startsWith(folder)) {
+            return null;
+        }
+        return asset;
     }
 
     private Destination resolveDestination(Destination destination, boolean bindToCaller) {

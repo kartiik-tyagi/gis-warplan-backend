@@ -364,7 +364,13 @@ public class NodeTypeService {
             type.setName(row.name());
             type.setDescription(row.description());
             type.setIconPath(row.iconPath());
-            type.setProperties(row.properties());
+            Map<String, Object> imported = new LinkedHashMap<>(row.properties());
+            if (!row.landUnitResourcesSpecified() && type.getProperties() != null
+                    && type.getProperties().containsKey(NodeTypeRules.LAND_UNIT_RESOURCES)) {
+                imported.put(NodeTypeRules.LAND_UNIT_RESOURCES,
+                        type.getProperties().get(NodeTypeRules.LAND_UNIT_RESOURCES));
+            }
+            type.setProperties(imported);
             nodeTypes.save(type);
         }
         int deleted = 0;
@@ -453,6 +459,10 @@ public class NodeTypeService {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> preserveFields(Map<String, Object> incoming, Map<String, Object> previous) {
         Map<String, Object> copy = incoming == null ? new LinkedHashMap<>() : new LinkedHashMap<>(incoming);
+        if (!copy.containsKey(NodeTypeRules.LAND_UNIT_RESOURCES) && previous != null
+                && previous.containsKey(NodeTypeRules.LAND_UNIT_RESOURCES)) {
+            copy.put(NodeTypeRules.LAND_UNIT_RESOURCES, previous.get(NodeTypeRules.LAND_UNIT_RESOURCES));
+        }
         if (copy.containsKey("fields")) {
             return copy;
         }

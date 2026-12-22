@@ -50,11 +50,13 @@ public class StandardOrbatService {
     private final ForceServiceLookup forceServices;
     private final RootCatalogueService rootCatalogue;
     private final MiscCatalogueValidator miscCatalogues;
+    private final LandResourceValidator landResources;
 
     public StandardOrbatService(StandardOrbatRepository orbats, SideRepository sides, OrbatSupport support,
             AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime,
             ForceServiceLookup forceServices, RootCatalogueService rootCatalogue,
-            MiscCatalogueValidator miscCatalogues) {
+            MiscCatalogueValidator miscCatalogues, LandResourceValidator landResources) {
+        this.landResources = landResources;
         this.orbats = orbats;
         this.sides = sides;
         this.support = support;
@@ -165,7 +167,13 @@ public class StandardOrbatService {
                 metadata = miscCatalogues.validateMetadata(sideId, metadata);
             }
             validateArsenalServices(metadata);
+            if (!sameJson(mapOf(stdOf(orbat.getMetadata()).get("land")), mapOf(stdOf(metadata).get("land")))) {
+                landResources.validateLandBook(metadata);
+            }
             requireMetadataPermissions(orbat.getMetadata(), metadata);
+        }
+        if (treeChanged) {
+            landResources.validateNodes(orbatJson, metadata != null ? metadata : orbat.getMetadata());
         }
         if (!treeChanged && metadata == null) {
             throw new BadRequestException("Provide orbatJson and/or metadata.");
