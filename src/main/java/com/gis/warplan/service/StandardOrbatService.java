@@ -212,6 +212,88 @@ public class StandardOrbatService {
         return saved;
     }
 
+    public record ChangeResult(Long id, Long sideId, Long version, List<Map<String, Object>> changedNodes,
+            List<String> removedIds, Map<String, Object> metadata) {
+    }
+
+    /**
+     * Applies only the changed nodes. When the supplied version is older, a change is rejected
+     * only if one of its nodes was changed by someone else.
+     */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public ChangeResult applyChanges(Long sideId, Long version, List<Map<String, Object>> changes,
+            boolean airProvided, Object air, Object baseAir) {
+        boolean nodesChanged = changes != null && !changes.isEmpty();
+        if (nodesChanged) {
+            access.requireFunctionality(FunctionalityCodes.MANAGE_STANDARD_ORBAT);
+        }
+        if (airProvided) {
+            access.requireFunctionality(FunctionalityCodes.MANAGE_AIR);
+        }
+        if (!nodesChanged && !airProvided) {
+            throw new BadRequestException("Provide changes or air allotments.");
+        }
+        side(sideId);
+        access.requireSideScope(sideId);
+        StandardOrbat orbat = orbats.lockBySideId(sideId)
+                .orElseThrow(() -> new NotFoundException("The side has no standard ORBAT yet."));
+        if (version == null) {
+            throw new BadRequestException("version is required.");
+        }
+        boolean versionMatches = Objects.equals(orbat.getVersion(), version);
+        OrbatChanges.Result applied = OrbatChanges.apply(orbat.getOrbatJson(), changes, versionMatches);
+
+        Map<String, Object> metadata = orbat.getMetadata();
+        boolean airChanged = false;
+        if (airProvided) {
+            Map<String, Object> next = new LinkedHashMap<>(metadata == null ? Map.of() : metadata);
+            Map<String, Object> std = new LinkedHashMap<>();
+            if (next.get("std") instanceof Map<?, ?> current) {
+                std.putAll((Map<String, Object>) current);
+            }
+            Object storedAir = std.get("air");
+            if (!versionMatches && baseAir != null && !Objects.equals(storedAir, baseAir) && !Objects.equals(storedAir, air)) {
+                throw new ConflictException("The air allotments were changed by someone else. Reload and try again.");
+            }
+            airChanged = !Objects.equals(storedAir, air);
+            std.put("air", air);
+            next.put("std", std);
+            metadata = next;
+        }
+
+        if (nodesChanged) {
+            List<Map<String, Object>> validated = support.validate(applied.orbatJson());
+            landResources.validateNodes(applied.orbatJson(), metadata);
+            syncSideName(sideId, validated);
+            orbat.setOrbatJson(applied.orbatJson());
+        }
+        if (airProvided) {
+            orbat.setMetadata(metadata);
+        }
+        if (!nodesChanged && !airChanged) {
+            return new ChangeResult(orbat.getId(), sideId, orbat.getVersion(), List.of(), List.of(), orbat.getMetadata());
+        }
+        access.currentPrincipal().ifPresent(principal -> orbat.setUpdatedBy(principal.userId()));
+        StandardOrbat saved = orbats.saveAndFlush(orbat);
+        audit.record("UPDATE", "StandardOrbat", saved.getId(), "Standard ORBAT changes saved for side " + sideId,
+                Map.of("sideId", sideId, "changedNodes", applied.changedNodes().size(), "version", saved.getVersion()));
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("name", saved.getName());
+        details.put("partial", true);
+        details.put("changedNodes", applied.changedNodes());
+        details.put("removedIds", applied.removedIds());
+        if (airProvided) {
+            details.put("airChanged", true);
+            details.put("air", air);
+        }
+        realtime.emit(RealtimeEventTypes.STANDARD_ORBAT_UPDATED, "StandardOrbat", saved.getId(), null, sideId,
+                saved.getVersion(), "Standard ORBAT for this side was updated.", details,
+                Audience.standardOrbat(sideId));
+        return new ChangeResult(saved.getId(), sideId, saved.getVersion(), applied.changedNodes(),
+                applied.removedIds(), saved.getMetadata());
+    }
+
     private void requireMetadataPermissions(Map<String, Object> existing, Map<String, Object> incoming) {
         Map<String, Object> oldStd = stdOf(existing);
         Map<String, Object> newStd = stdOf(incoming);

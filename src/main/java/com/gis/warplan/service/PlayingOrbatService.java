@@ -217,6 +217,53 @@ public class PlayingOrbatService {
         return saved;
     }
 
+    public record ChangeResult(Long id, Long gameId, Long sideId, Long version,
+            List<Map<String, Object>> changedNodes, List<String> removedIds) {
+    }
+
+    /** Applies only the changed nodes of a playing ORBAT. */
+    @Transactional
+    public ChangeResult applyChanges(Long gameId, Long id, Long version, List<Map<String, Object>> changes) {
+        access.requireAnyFunctionality(FunctionalityCodes.MANAGE_PLAYING_ORBAT, FunctionalityCodes.MANAGE_ALLIANCE);
+        requireGame(gameId);
+        PlayingOrbat orbat = playingOrbats.lockByIdAndGameId(id, gameId)
+                .orElseThrow(() -> new NotFoundException("Playing ORBAT not found."));
+        if (finalized(orbat.getMetadata())) {
+            throw new ConflictException(
+                    "Re-edit this playing ORBAT before changing it. Finalize it again when the edits are done.");
+        }
+        if (version == null) {
+            throw new BadRequestException("version is required.");
+        }
+        if (changes == null || changes.isEmpty()) {
+            throw new BadRequestException("Provide changes.");
+        }
+        boolean versionMatches = Objects.equals(orbat.getVersion(), version);
+        OrbatChanges.Result applied = OrbatChanges.apply(orbat.getOrbatJson(), changes, versionMatches);
+        support.validate(applied.orbatJson());
+        List<Map<String, Object>> arsenals = new ArrayList<>();
+        for (StandardOrbat standard : standardOrbats.findAll()) {
+            arsenals.add(standard.getMetadata());
+        }
+        landResources.validateNodesAgainstAllArsenals(applied.orbatJson(), arsenals);
+        orbat.setOrbatJson(applied.orbatJson());
+        access.currentPrincipal().ifPresent(principal -> orbat.setUpdatedBy(principal.userId()));
+        PlayingOrbat saved = playingOrbats.saveAndFlush(orbat);
+        audit.record("UPDATE", "PlayingOrbat", saved.getId(), "Playing ORBAT " + saved.getName() + " changes saved",
+                Map.of("gameId", gameId, "changedNodes", applied.changedNodes().size(), "version", saved.getVersion()));
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("name", saved.getName());
+        details.put("status", status(saved.getMetadata()));
+        details.put("partial", true);
+        details.put("changedNodes", applied.changedNodes());
+        details.put("removedIds", applied.removedIds());
+        realtime.emit(RealtimeEventTypes.PLAYING_ORBAT_UPDATED, "PlayingOrbat", saved.getId(), gameId, saved.getSideId(),
+                saved.getVersion(), "Playing ORBAT " + saved.getName() + " was updated.", details,
+                Audience.playingOrbat(saved.getId(), gameId, saved.getSideId()));
+        return new ChangeResult(saved.getId(), gameId, saved.getSideId(), saved.getVersion(),
+                applied.changedNodes(), applied.removedIds());
+    }
+
     @Transactional
     public void delete(Long gameId, Long id) {
         access.requireAnyFunctionality(FunctionalityCodes.MANAGE_PLAYING_ORBAT, FunctionalityCodes.MANAGE_ALLIANCE);

@@ -1,11 +1,13 @@
 package com.gis.warplan.web;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -47,6 +49,20 @@ public class StandardOrbatController {
     public StandardOrbatResponse update(@PathVariable Long sideId, @Valid @RequestBody StandardOrbatRequest request) {
         return StandardOrbatResponse.of(orbats.update(sideId, request.orbatJson(), request.metadata(),
                 request.version()));
+    }
+
+    @PatchMapping("/changes")
+    public StandardOrbatService.ChangeResult changes(@PathVariable Long sideId,
+            @Valid @RequestBody StandardOrbatChangesRequest request) {
+        return orbats.applyChanges(sideId, request.version(), request.changes(),
+                request.airProvided(), request.air(), request.baseAir());
+    }
+
+    public record StandardOrbatChangesRequest(List<Map<String, Object>> changes, Object air, Object baseAir,
+            Boolean airChanged, @NotNull Long version) {
+        boolean airProvided() {
+            return Boolean.TRUE.equals(airChanged) || air != null;
+        }
     }
 
     /** {@code orbatJson} may be null to update only metadata (e.g. Air Standard Data) without re-validating nodes. */

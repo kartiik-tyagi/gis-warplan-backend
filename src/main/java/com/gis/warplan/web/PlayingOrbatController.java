@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -59,6 +60,15 @@ public class PlayingOrbatController {
             @Valid @RequestBody PlayingOrbatRequest request) {
         return PlayingOrbatResponse.of(playingOrbats.update(gameId, id, request.orbatJson(), request.metadata(),
                 request.version()));
+    }
+
+    @PatchMapping("/games/{gameId}/playing-orbats/{id}/changes")
+    public PlayingOrbatService.ChangeResult changes(@PathVariable Long gameId, @PathVariable Long id,
+            @Valid @RequestBody PlayingOrbatChangesRequest request) {
+        return playingOrbats.applyChanges(gameId, id, request.version(), request.changes());
+    }
+
+    public record PlayingOrbatChangesRequest(List<Map<String, Object>> changes, @NotNull Long version) {
     }
 
     @DeleteMapping("/games/{gameId}/playing-orbats/{id}")
