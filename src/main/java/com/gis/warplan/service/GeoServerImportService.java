@@ -36,10 +36,15 @@ public class GeoServerImportService {
     private final GsStyleRepository styles;
     private final AuditService audit;
     private final DomainEventPublisher realtime;
+    private final GeoServerLayerMetadataService metadata;
+    private final com.gis.warplan.service.geoserver.GeoServerCapabilityCache capabilities;
+    private final com.gis.warplan.repository.GisServerRepository servers;
 
     public GeoServerImportService(MapCatalogService catalog, MapLayerRepository layers, MapLayerGroupService groups,
             GeoServerConnectionService connections, GeoServerRestClient client, GsStyleRepository styles,
-            AuditService audit, DomainEventPublisher realtime) {
+            AuditService audit, DomainEventPublisher realtime, GeoServerLayerMetadataService metadata,
+            com.gis.warplan.service.geoserver.GeoServerCapabilityCache capabilities,
+            com.gis.warplan.repository.GisServerRepository servers) {
         this.catalog = catalog;
         this.layers = layers;
         this.groups = groups;
@@ -48,6 +53,9 @@ public class GeoServerImportService {
         this.styles = styles;
         this.audit = audit;
         this.realtime = realtime;
+        this.metadata = metadata;
+        this.capabilities = capabilities;
+        this.servers = servers;
     }
 
     @Transactional(readOnly = true)
@@ -68,24 +76,27 @@ public class GeoServerImportService {
             row.put("inApp", knownLayers.contains(name));
             layerRows.add(row);
         }
-        String workspace = server.getWorkspaceDefault();
         List<Map<String, Object>> groupRows = new ArrayList<>();
-        for (String name : client.listLayerGroups(connection, workspace)) {
-            String qualified = name.contains(":") ? name
-                    : (workspace == null || workspace.isBlank() ? name : workspace + ":" + name);
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("name", name);
-            row.put("qualifiedName", qualified);
-            row.put("inApp", knownGroups.contains(name) || knownGroups.contains(qualified));
-            groupRows.add(row);
+        java.util.LinkedHashSet<String> seenGroups = new java.util.LinkedHashSet<>();
+        for (String name : client.listLayerGroups(connection)) {
+            addGroupRow(groupRows, seenGroups, knownGroups, name, null);
+        }
+        for (String workspace : client.listWorkspaces(connection)) {
+            for (String name : client.listLayerGroups(connection, workspace)) {
+                String qualified = name.contains(":") ? name : workspace + ":" + name;
+                addGroupRow(groupRows, seenGroups, knownGroups, qualified, workspace);
+            }
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("workspaces", client.listWorkspaces(connection));
         result.put("layers", layerRows);
         result.put("layerGroups", groupRows);
         result.put("styles", client.listStyles(connection));
-        result.put("stores", workspace == null || workspace.isBlank() ? List.of()
-                : client.listDatastores(connection, workspace));
+        List<String> stores = new ArrayList<>();
+        for (String workspace : client.listWorkspaces(connection)) {
+            stores.addAll(client.listDatastores(connection, workspace));
+        }
+        result.put("stores", stores);
         result.put("appGroups", groups.list().stream()
                 .filter(group -> group.getGisServerId().equals(gisServerId))
                 .map(group -> {
@@ -196,16 +207,28 @@ public class GeoServerImportService {
         if (requests == null || requests.isEmpty()) {
             throw new BadRequestException("Select at least one layer to import.");
         }
-        catalog.getServer(gisServerId);
+        GisServer server = catalog.getServer(gisServerId);
+        capabilities.invalidate(gisServerId);
+        var snapshot = capabilities.snapshot(server);
+        Set<String> usedCodes = layers.findAll().stream().map(MapLayer::getCode).collect(Collectors.toSet());
+        boolean largeBatch = requests.size() >= 8;
+        catalog.beginCatalogBatch();
         int imported = 0;
         int skipped = 0;
+        int refreshed = 0;
+        int failed = 0;
         List<Long> ids = new ArrayList<>();
+        List<Map<String, Object>> results = new ArrayList<>();
         Map<String, List<Long>> byGroup = new LinkedHashMap<>();
+        try {
         for (ImportLayer request : requests) {
             if (request == null || request.wmsLayers() == null || request.wmsLayers().isBlank()) {
                 continue;
             }
             String wms = request.wmsLayers().trim();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("wmsLayers", wms);
+            try {
             var existing = layers.findByGisServerIdAndWmsLayers(gisServerId, wms);
             MapLayer layer;
             if (existing.isPresent()) {
@@ -228,27 +251,52 @@ public class GeoServerImportService {
                     layer.setActive(request.active());
                     dirty = true;
                 }
+                metadata.refresh(layer, server, snapshot);
+                if (layer.getGsTitle() != null && shortName(wms).equals(layer.getLabel())) {
+                    layer.setLabel(trimLabel(layer.getGsTitle()));
+                }
+                layers.save(layer);
+                refreshed++;
+                row.put("status", "refreshed");
                 if (dirty) {
-                    layers.save(layer);
+                    row.put("updatedChoices", true);
                 }
             } else {
                 String code = blank(request.code(), codeFrom(wms));
                 String label = blank(request.label(), shortName(wms));
                 boolean transparent = request.transparent() == null || request.transparent();
                 boolean baseLayer = Boolean.TRUE.equals(request.baseLayer());
-                boolean defaultVisible = request.defaultVisible() == null || request.defaultVisible();
+                boolean defaultVisible = request.defaultVisible() != null
+                        ? request.defaultVisible()
+                        : !largeBatch;
                 boolean active = request.active() == null || request.active();
                 // groupName is unused — grouping is MapLayerGroup membership only.
-                layer = catalog.createLayer(gisServerId, uniqueCode(code), label, null, wms,
+                layer = catalog.createLayer(gisServerId, uniqueCode(code, usedCodes), label, null, wms,
                         "image/png", transparent, baseLayer, null, defaultVisible, BigDecimal.ONE, null, null, null,
                         null, active);
+                metadata.refresh(layer, server, snapshot);
+                if ((request.label() == null || request.label().isBlank()) && layer.getGsTitle() != null) {
+                    layer.setLabel(trimLabel(layer.getGsTitle()));
+                }
+                layers.save(layer);
                 imported++;
+                row.put("status", "imported");
             }
             ids.add(layer.getId());
+            row.put("layerId", layer.getId());
+            if (layer.getMetadataError() != null) {
+                row.put("metadataError", layer.getMetadataError());
+            }
             if (request.groupCode() != null && !request.groupCode().isBlank()) {
                 String key = request.groupCode().trim();
                 byGroup.computeIfAbsent(key, ignored -> new ArrayList<>()).add(layer.getId());
             }
+            } catch (RuntimeException ex) {
+                failed++;
+                row.put("status", "failed");
+                row.put("reason", ex.getMessage());
+            }
+            results.add(row);
         }
         int grouped = 0;
         List<String> warnings = new ArrayList<>();
@@ -269,15 +317,19 @@ public class GeoServerImportService {
         }
         audit.record("IMPORT", "MapLayer", null,
                 "Imported " + imported + " layers (" + skipped + " skipped, " + grouped + " groups)", Map.of());
-        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayer", null, null, null, null,
-                "GeoServer layers were imported.", Map.of(), Audience.map());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("imported", imported);
         result.put("skipped", skipped);
+        result.put("refreshed", refreshed);
+        result.put("failed", failed);
         result.put("groupsUpdated", grouped);
         result.put("layerIds", ids);
+        result.put("results", results);
         result.put("warnings", warnings);
         return result;
+        } finally {
+            catalog.endCatalogBatch("GeoServer layers were imported.");
+        }
     }
 
     @Transactional
@@ -287,9 +339,12 @@ public class GeoServerImportService {
         }
         GisServer server = catalog.getServer(gisServerId);
         Connection connection = connections.connectionFor(server);
+        capabilities.invalidate(gisServerId);
+        catalog.beginCatalogBatch();
         int imported = 0;
         int refreshed = 0;
         List<Long> ids = new ArrayList<>();
+        try {
         for (ImportGroup request : requests) {
             if (request == null || request.gsName() == null || request.gsName().isBlank()) {
                 continue;
@@ -318,9 +373,10 @@ public class GeoServerImportService {
         }
         audit.record("IMPORT", "MapLayerGroup", null,
                 "Imported " + imported + " layer groups (" + refreshed + " refreshed)", Map.of());
-        realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayerGroup", null, null, null, null,
-                "GeoServer layer groups were imported.", Map.of(), Audience.map());
         return Map.of("imported", imported, "refreshed", refreshed, "groupIds", ids);
+        } finally {
+            catalog.endCatalogBatch("GeoServer layer groups were imported.");
+        }
     }
 
     private List<Long> hydrateGroupMembers(GisServer server, Connection connection, Long gisServerId, String shortName,
@@ -330,7 +386,7 @@ public class GeoServerImportService {
                 active, memberIds, new java.util.HashSet<>(), 0);
         // GeoServer group with no listed publishables: still expose the group WMS as one catalog layer.
         if (memberIds.isEmpty()) {
-            String wms = qualify(server, shortName);
+            String wms = qualify(server, connection, shortName, null);
             MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
                     gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent,
                     false, null, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
@@ -353,7 +409,25 @@ public class GeoServerImportService {
         if (!visiting.add(key)) {
             return;
         }
-        Map<String, Object> detail = client.getLayerGroup(connection, server.getWorkspaceDefault(), shortName);
+        String groupWorkspace = server.getWorkspaceDefault();
+        Map<String, Object> detail;
+        try {
+            detail = client.getLayerGroup(connection, groupWorkspace, shortName);
+        } catch (RuntimeException first) {
+            detail = null;
+            for (String workspace : client.listWorkspaces(connection)) {
+                try {
+                    detail = client.getLayerGroup(connection, workspace, shortName);
+                    groupWorkspace = workspace;
+                    break;
+                } catch (RuntimeException ignored) {
+                    // Try the next workspace. A global group is loaded below.
+                }
+            }
+            if (detail == null) {
+                detail = client.getLayerGroup(connection, null, shortName);
+            }
+        }
         String title = detail.get("title") instanceof String titleValue && !titleValue.isBlank()
                 ? titleValue
                 : preferredLabel;
@@ -364,7 +438,8 @@ public class GeoServerImportService {
             @SuppressWarnings("unchecked")
             List<String> names = (List<String>) detail.getOrDefault("layers", List.of());
             for (String name : names) {
-                addLeafLayer(server, gisServerId, name, title, transparent, defaultVisible, active, memberIds);
+                addLeafLayer(server, connection, gisServerId, name, groupWorkspace, title, transparent, defaultVisible,
+                        active, memberIds);
             }
             visiting.remove(key);
             return;
@@ -383,21 +458,28 @@ public class GeoServerImportService {
                 collectLeafMembers(server, connection, gisServerId, nestedShort, nestedShort, transparent,
                         defaultVisible, active, memberIds, visiting, depth + 1);
             } else {
-                addLeafLayer(server, gisServerId, name, title, transparent, defaultVisible, active, memberIds);
+                addLeafLayer(server, connection, gisServerId, name, groupWorkspace, title, transparent, defaultVisible,
+                        active, memberIds);
             }
         }
         visiting.remove(key);
     }
 
-    private void addLeafLayer(GisServer server, Long gisServerId, String memberName, String groupLabel,
-            boolean transparent, boolean defaultVisible, boolean active, List<Long> memberIds) {
+    private void addLeafLayer(GisServer server, Connection connection, Long gisServerId, String memberName,
+            String groupWorkspace, String groupLabel, boolean transparent, boolean defaultVisible, boolean active,
+            List<Long> memberIds) {
         if (memberName == null || memberName.isBlank()) {
             return;
         }
-        String wms = qualify(server, memberName);
+        String wms = qualify(server, connection, memberName, groupWorkspace);
         MapLayer layer = layers.findByGisServerIdAndWmsLayers(gisServerId, wms).orElseGet(() -> catalog.createLayer(
                 gisServerId, uniqueCode(codeFrom(wms)), shortName(wms), null, wms, "image/png", transparent, false,
                 null, defaultVisible, BigDecimal.ONE, null, null, null, null, active));
+        metadata.refresh(layer, server);
+        if (layer.getGsTitle() != null && shortName(wms).equals(layer.getLabel())) {
+            layer.setLabel(trimLabel(layer.getGsTitle()));
+        }
+        layers.save(layer);
         if (!layer.isActive()) {
             layer.setActive(true);
             layers.save(layer);
@@ -407,16 +489,57 @@ public class GeoServerImportService {
         }
     }
 
-    private static String qualify(GisServer server, String name) {
+    private String qualify(GisServer server, Connection connection, String name, String groupWorkspace) {
         if (name == null || name.isBlank()) {
             return name;
         }
         if (name.contains(":")) {
             return name;
         }
-        return server.getWorkspaceDefault() == null || server.getWorkspaceDefault().isBlank()
-                ? name
-                : server.getWorkspaceDefault() + ":" + name;
+        List<String> matches = new ArrayList<>();
+        if (groupWorkspace != null && !groupWorkspace.isBlank()
+                && client.layerExists(connection, groupWorkspace + ":" + name)) {
+            return groupWorkspace + ":" + name;
+        }
+        for (String workspace : client.listWorkspaces(connection)) {
+            if (client.layerExists(connection, workspace + ":" + name)) {
+                matches.add(workspace + ":" + name);
+            }
+        }
+        if (matches.size() == 1) {
+            return matches.get(0);
+        }
+        throw new BadRequestException(matches.isEmpty()
+                ? "GeoServer layer " + name + " has no workspace."
+                : "GeoServer layer " + name + " exists in more than one workspace.");
+    }
+
+    private static void addGroupRow(List<Map<String, Object>> rows, java.util.Set<String> seen, Set<String> known,
+            String name, String workspace) {
+        if (name == null || name.isBlank() || !seen.add(name)) {
+            return;
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("name", name);
+        row.put("qualifiedName", name);
+        row.put("workspace", workspace);
+        row.put("inApp", known.contains(name));
+        rows.add(row);
+    }
+
+    private String uniqueCode(String base, Set<String> used) {
+        String code = base;
+        int i = 2;
+        while (used.contains(code) || layers.findByCode(code).isPresent()) {
+            code = base + "-" + i++;
+        }
+        used.add(code);
+        return code;
+    }
+
+    private static String trimLabel(String title) {
+        String value = title.trim();
+        return value.length() > 120 ? value.substring(0, 120) : value;
     }
 
     @Transactional

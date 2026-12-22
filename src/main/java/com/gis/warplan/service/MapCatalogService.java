@@ -50,10 +50,13 @@ public class MapCatalogService {
     private final MapLayerGroupMemberRepository groupMembers;
     private final ObjectMapper json;
     private final DomainEventPublisher realtime;
+    private final com.gis.warplan.repository.SideRepository sides;
+    private final ThreadLocal<Integer> catalogBatch = ThreadLocal.withInitial(() -> 0);
 
     public MapCatalogService(GisServerRepository servers, MapLayerRepository layers, MapViewDefaultsRepository views,
             AuditService audit, SecretCryptoService crypto, MapLayerGroupRepository layerGroups,
-            MapLayerGroupMemberRepository groupMembers, ObjectMapper json, DomainEventPublisher realtime) {
+            MapLayerGroupMemberRepository groupMembers, ObjectMapper json, DomainEventPublisher realtime,
+            com.gis.warplan.repository.SideRepository sides) {
         this.servers = servers;
         this.layers = layers;
         this.views = views;
@@ -63,9 +66,31 @@ public class MapCatalogService {
         this.groupMembers = groupMembers;
         this.json = json;
         this.realtime = realtime;
+        this.sides = sides;
+    }
+
+    public boolean catalogBatchOpen() {
+        return catalogBatch.get() > 0;
+    }
+
+    public void beginCatalogBatch() {
+        catalogBatch.set(catalogBatch.get() + 1);
+    }
+
+    public void endCatalogBatch(String message) {
+        int depth = catalogBatch.get() - 1;
+        if (depth <= 0) {
+            catalogBatch.remove();
+            notifyMap("MapLayer", null, message);
+        } else {
+            catalogBatch.set(depth);
+        }
     }
 
     private void notifyMap(String entityKind, Long id, String message) {
+        if (catalogBatch.get() > 0) {
+            return;
+        }
         realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, entityKind, id, null, null, null, message, Map.of(),
                 Audience.map());
     }
@@ -136,6 +161,14 @@ public class MapCatalogService {
         for (MapLayer layer : snapshot.layers() == null ? List.<MapLayer>of() : snapshot.layers()) {
             if (layer.getUpdatedAt() != null && layer.getUpdatedAt().isAfter(latest)) {
                 latest = layer.getUpdatedAt();
+            }
+        }
+        if (snapshot.groups() != null) {
+            for (GroupConfig group : snapshot.groups()) {
+                MapLayerGroup stored = layerGroups.findById(group.id()).orElse(null);
+                if (stored != null && stored.getUpdatedAt() != null && stored.getUpdatedAt().isAfter(latest)) {
+                    latest = stored.getUpdatedAt();
+                }
             }
         }
         return latest.toEpochMilli() + "-" + layers + "-" + groups;
@@ -237,6 +270,14 @@ public class MapCatalogService {
     @Transactional(readOnly = true)
     public List<MapLayer> listLayers() {
         return layers.findAllByOrderBySortOrderAscIdAsc();
+    }
+
+    @Transactional(readOnly = true)
+    public GisServer findServer(Long id) {
+        if (id == null) {
+            return null;
+        }
+        return servers.findById(id).orElse(null);
     }
 
     @Transactional(readOnly = true)
@@ -623,9 +664,53 @@ public class MapCatalogService {
         layer.setMaxZoom(maxZoom);
         layer.setCqlFilter(blankToNull(cqlFilter));
         layer.setViewParams(blankToNull(viewParams));
-        layer.setSideIds(blankToNull(sideIds));
+        layer.setSideIds(normalizeSideIds(sideIds));
         layer.setAttribution(blankToNull(attribution));
         layer.setActive(active == null || active);
+        if (layer.getWorkspace() == null || layer.getWorkspace().isBlank()) {
+            layer.setWorkspace(com.gis.warplan.service.geoserver.GeoServerServiceAddresses.workspaceOf(wmsLayers));
+        }
+    }
+
+    public String normalizeSideIds(String sideIds) {
+        if (sideIds == null || sideIds.isBlank()) {
+            return null;
+        }
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        for (String part : sideIds.split("[,;\\s]+")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            long id;
+            try {
+                id = Long.parseLong(part.trim());
+            } catch (NumberFormatException ex) {
+                throw new BadRequestException("Side selection must use existing sides.",
+                        Map.of("sideIds", "Choose sides from the list."));
+            }
+            if (!sides.existsById(id)) {
+                throw new BadRequestException("Side " + id + " does not exist.",
+                        Map.of("sideIds", "Choose sides from the list."));
+            }
+            ids.add(String.valueOf(id));
+        }
+        return ids.isEmpty() ? null : String.join(",", ids);
+    }
+
+    @Transactional
+    public MapLayer saveLayer(MapLayer layer) {
+        return layers.save(layer);
+    }
+
+    @Transactional
+    public MapLayer saveLayerPresentation(MapLayer layer, Boolean elevationRaster, String styleName) {
+        if (elevationRaster != null) {
+            layer.setElevationRaster(elevationRaster);
+        }
+        if (styleName != null) {
+            layer.setStyleName(styleName.isBlank() ? null : styleName.trim());
+        }
+        return layers.save(layer);
     }
 
     /**

@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.gis.warplan.domain.FunctionalityCodes;
+import com.gis.warplan.domain.MapLayer;
 import com.gis.warplan.domain.MapViewDefaults;
 import com.gis.warplan.domain.StandardOrbat;
 import com.gis.warplan.repository.StandardOrbatRepository;
@@ -62,9 +63,21 @@ public class DeployCoverageService {
         Map<String, Object> row = catalogueRow(request.sideId(), kind, request.catalogueId());
         double antenna = number(row.get("antennaHeightM"), 0d);
         MapViewDefaults view = catalog.getViewDefaults();
-        Long demLayerId = request.demLayerId() != null ? request.demLayerId() : view.getElevationLayerId();
+        Long demLayerId = request.demLayerId();
+        if (demLayerId == null) {
+            MapLayer chosen = elevation.chooseLayer(request.latitude(), request.longitude(), view.getElevationLayerId());
+            demLayerId = chosen == null ? null : chosen.getId();
+        } else {
+            MapLayer selected = catalog.getLayer(demLayerId);
+            if (!MapElevationService.covers(selected, request.latitude(), request.longitude())) {
+                MapLayer chosen = elevation.chooseLayer(request.latitude(), request.longitude(), null);
+                if (chosen != null) {
+                    demLayerId = chosen.getId();
+                }
+            }
+        }
         String mode = "circle";
-        String terrainNote = "No DEM layer is selected. Coverage is drawn as a circle.";
+        String terrainNote = "No DEM layer covers this site. Coverage is drawn as a circle.";
         HeightGrid grid = null;
         Double siteGround = null;
         if (demLayerId != null) {

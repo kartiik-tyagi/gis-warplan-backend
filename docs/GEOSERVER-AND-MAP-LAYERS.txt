@@ -59,9 +59,10 @@ Important words (plain English)
   Layer group
       A named bundle of layers that lives only in Warplan. GeoServer never sees
       it. Turning the group on shows its layers; you can still switch single
-      members on and off. The map combines layers that share opacity into
-      one GeoServer request so the picture stays smooth. Toggling one member
-      only reloads that combined request.
+      members on and off. Each layer keeps its own tiles, so switching one
+      layer never reloads the others. Unfiltered layers use 256-pixel WMTS
+      tiles. A layer with a CQL filter, VIEWPARAMS, or a style the cache does
+      not apply is drawn with WMS.
 
   Draw order
       Which layer is painted over which. One rule everywhere: the top of a list
@@ -287,7 +288,7 @@ STEP 0 — Source
   - Unsupported files are rejected with a warning toast.
   - Limits (defaults; your install may change them):
         Up to 100 items per job
-        Up to about 100 MB per file
+        Up to 512 MiB per file
   - Click Next.
 
 STEP 1 — Names
@@ -428,8 +429,10 @@ Use when layers already exist on GeoServer.
                    - Pick from list  → existing Warplan group
                    - Type a new name → creates that group (or reuses one
                                        with the same name)
-     Switches      Visible by default, Active, Transparent are on by
-                   default; Base layer is off.
+     Switches      Active and Transparent are on by default; Base layer is
+                   off. Visible by default is on for a small selection. A
+                   selection of 8 or more layers starts hidden unless you
+                   turn Visible on yourself.
 5. Optional: Edit selected changes the group and switches of every selected
    row at once ("No change" leaves a setting as it is). You can still change
    single rows afterwards.
@@ -554,9 +557,11 @@ Opacity
   - When a layer or group is visible, a slider appears on the same row.
   - Drag to fade the layer.
 
-Show all / Hide all
-  - One button. If anything is on, it hides all. If everything is off, it
-    shows all.
+All on / All off
+  - All on turns on every layer available to the current user, including
+    group members.
+  - All off hides every one of those layers.
+  - Switching a layer updates the map immediately.
 
 Expand all / Collapse all
   - One button. It expands every group, or collapses them when they are
@@ -800,12 +805,25 @@ Warplan publish still has a file-size limit (about 512 MiB). Huge rasters belong
 on GeoServer as a mosaic, ImagePyramid, or COG, then Import them into the
 catalog.
 
+Sides
+  Layer and group editors use a multi-select of side names. Leave it empty
+  to allow every side. A group member is shown only when both the group and
+  the member allow the current side.
+
 When you control GeoServer:
 
-  - Turn on GeoWebCache / WMTS and put the WMTS URL on the Map Server record.
-    Combined overlays (several layers, CQL, or VIEWPARAMS) still use WMS.
+  - Turn on GeoWebCache / WMTS. If the WMTS URL is empty, Warplan uses
+    /geoserver/gwc/service/wmts. Each layer is requested on its own.
+    Layers with CQL, VIEWPARAMS, or a non-cached style use WMS.
   - Seed common zooms for the exercise area.
   - Store heavy rasters as COG or ImagePyramid, not one uncached GeoTIFF GetMap.
+
+Hovering the map reads attributes from visible queryable layers. Height and
+depth use a DEM whose extent covers the pointer. If several DEMs overlap, the
+chosen elevation layer wins when it covers the point; otherwise the finer
+raster is used. A numeric raster counts as elevation when its name indicates a
+DEM, or when an administrator marks it as elevation. Terrain grids are read in
+the coverage coordinate system when that system is projected.
 
 The browser talks to GeoServer WMS/WMTS directly. Map Filters hide layers by
 side, and CQL / VIEWPARAMS can include {sideId} / {sideCode}. That is not a

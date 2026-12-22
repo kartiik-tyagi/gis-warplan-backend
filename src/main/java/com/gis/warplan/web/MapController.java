@@ -49,16 +49,21 @@ public class MapController {
     private final AccessService access;
     private final com.gis.warplan.service.GeoServerConnectionService geoConnections;
     private final DemLayerService dem;
+    private final com.gis.warplan.service.MapFeatureInfoService featureInfo;
+    private final com.gis.warplan.service.MapCqlService cql;
 
     public MapController(MapCatalogService catalog, MapElevationService elevation, MapLayerGroupService groups,
             AccessService access, com.gis.warplan.service.GeoServerConnectionService geoConnections,
-            DemLayerService dem) {
+            DemLayerService dem, com.gis.warplan.service.MapFeatureInfoService featureInfo,
+            com.gis.warplan.service.MapCqlService cql) {
         this.catalog = catalog;
         this.elevation = elevation;
         this.groups = groups;
         this.access = access;
         this.geoConnections = geoConnections;
         this.dem = dem;
+        this.featureInfo = featureInfo;
+        this.cql = cql;
     }
 
     @GetMapping("/config")
@@ -126,6 +131,8 @@ public class MapController {
                 request.viewParams());
         layer = catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
                 request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints());
+        layer = catalog.saveLayerPresentation(layer, request.elevationRaster(), request.styleName());
+        cql.requireValid(layer);
         return ResponseEntity.status(HttpStatus.CREATED).body(layerResponse(layer));
     }
 
@@ -138,12 +145,15 @@ public class MapController {
                 request.sortOrder(), request.defaultVisible(), request.defaultOpacity(), request.minZoom(),
                 request.maxZoom(), request.cqlFilter(), request.attribution(), request.active(), request.sideIds(),
                 request.viewParams());
-        return layerResponse(catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
-                request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints()));
+        layer = catalog.saveFootprint(layer, request.footprintEnabled(), request.footprintMinZoom(),
+                request.footprintMaxZoom(), request.footprintIcon(), request.footprintPoints());
+        layer = catalog.saveLayerPresentation(layer, request.elevationRaster(), request.styleName());
+        cql.requireValid(layer);
+        return layerResponse(layer);
     }
 
     private MapLayerResponse layerResponse(MapLayer layer) {
-        return MapLayerResponse.of(layer, catalog.readPoints(layer));
+        return MapLayerResponse.of(layer, catalog.readPoints(layer), catalog);
     }
 
     private void validateFootprint(MapLayerRequest request) {
@@ -190,8 +200,17 @@ public class MapController {
     @GetMapping("/elevation")
     public ElevationResponse elevation(@RequestParam("latitude") double latitude, @RequestParam("longitude") double longitude) {
         access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
-        MapElevationService.Sample sample = elevation.read(latitude, longitude);
+        Long sideId = access.isAdministrator() ? null : access.homeSideId();
+        MapElevationService.Sample sample = elevation.read(latitude, longitude, sideId);
         return new ElevationResponse(sample.meters(), sample.kind());
+    }
+
+    @GetMapping("/feature-info")
+    public List<Map<String, Object>> featureInfo(@RequestParam("latitude") double latitude,
+            @RequestParam("longitude") double longitude, @RequestParam("layerIds") String layerIds) {
+        access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
+        Long sideId = access.isAdministrator() ? null : access.homeSideId();
+        return featureInfo.read(latitude, longitude, layerIds, sideId);
     }
 
     @GetMapping("/dem-layers")
@@ -256,6 +275,8 @@ public class MapController {
             @Size(max = 255) String sideIds,
             @Size(max = 255) String attribution,
             Boolean active,
+            Boolean elevationRaster,
+            @Size(max = 255) String styleName,
             Boolean footprintEnabled,
             Integer footprintMinZoom,
             Integer footprintMaxZoom,
@@ -310,7 +331,8 @@ public class MapController {
         static MapConfigResponse of(MapConfigSnapshot snapshot, MapCatalogService catalog) {
             return new MapConfigResponse(
                     snapshot.server() == null ? null : GisServerPublic.of(snapshot.server()),
-                    snapshot.layers().stream().map((layer) -> MapLayerResponse.of(layer, catalog.readPoints(layer)))
+                    snapshot.layers().stream()
+                            .map((layer) -> MapLayerResponse.of(layer, catalog.readPoints(layer), catalog))
                             .toList(),
                     snapshot.view() == null ? null : MapViewDefaultsResponse.of(snapshot.view()),
                     snapshot.groups() == null ? List.of()
@@ -345,8 +367,18 @@ public class MapController {
             String viewParams, String sideIds, String attribution, boolean active, boolean footprintEnabled,
             Integer footprintMinZoom,
             Integer footprintMaxZoom, String footprintIcon, List<Map<String, Double>> footprintPoints,
-            Instant createdAt, Instant updatedAt) {
+            Instant createdAt, Instant updatedAt, String workspace, String layerKind, String defaultStyle,
+            String styleName, String nativeCrs, String attributesJson, Double west, Double south, Double east,
+            Double north, Boolean wmtsAvailable, Boolean queryable, Boolean elevationRaster, String wmsUrl,
+            String wmtsUrl, String wfsUrl, String wcsUrl, String metadataError, String availableStyles) {
         static MapLayerResponse of(MapLayer layer, List<Map<String, Double>> footprintPoints) {
+            return of(layer, footprintPoints, null);
+        }
+
+        static MapLayerResponse of(MapLayer layer, List<Map<String, Double>> footprintPoints, MapCatalogService catalog) {
+            com.gis.warplan.domain.GisServer server = catalog == null ? null : catalog.findServer(layer.getGisServerId());
+            var addresses = com.gis.warplan.service.geoserver.GeoServerServiceAddresses.resolve(server,
+                    layer.getWmsLayers());
             return new MapLayerResponse(layer.getId(), layer.getGisServerId(), layer.getCode(), layer.getLabel(),
                     layer.getGroupName(), layer.getWmsLayers(), layer.getFormat(), layer.isTransparent(),
                     layer.isBaseLayer(), layer.getSortOrder(), layer.isDefaultVisible(), layer.getDefaultOpacity(),
@@ -354,7 +386,12 @@ public class MapController {
                     layer.getSideIds(), layer.getAttribution(),
                     layer.isActive(), layer.isFootprintEnabled(), layer.getFootprintMinZoom(),
                     layer.getFootprintMaxZoom(), layer.getFootprintIcon(),
-                    footprintPoints == null ? List.of() : footprintPoints, layer.getCreatedAt(), layer.getUpdatedAt());
+                    footprintPoints == null ? List.of() : footprintPoints, layer.getCreatedAt(), layer.getUpdatedAt(),
+                    layer.getWorkspace(), layer.getLayerKind(), layer.getDefaultStyle(), layer.getStyleName(),
+                    layer.getNativeCrs(), layer.getAttributesJson(), layer.getWest(), layer.getSouth(), layer.getEast(),
+                    layer.getNorth(), layer.getWmtsAvailable(), layer.getQueryable(), layer.getElevationRaster(),
+                    addresses.wmsUrl(), addresses.wmtsUrl(), addresses.wfsUrl(), addresses.wcsUrl(),
+                    layer.getMetadataError(), layer.getAvailableStyles());
         }
     }
 

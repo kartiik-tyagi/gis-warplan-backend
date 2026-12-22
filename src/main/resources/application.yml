@@ -5,8 +5,8 @@ spring:
     name: gis-warplan-backend
   servlet:
     multipart:
-      max-file-size: 100MB
-      max-request-size: 520MB
+      max-file-size: 512MB
+      max-request-size: 560MB
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/gis_warplan}
     username: ${DB_USER:postgres}

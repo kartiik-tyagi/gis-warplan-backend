@@ -44,6 +44,9 @@ public class MapLayerGroupService {
     }
 
     private void notifyMap(Long id, String message) {
+        if (catalog.catalogBatchOpen()) {
+            return;
+        }
         realtime.emit(RealtimeEventTypes.MAP_CATALOG_CHANGED, "MapLayerGroup", id, null, null, null, message, Map.of(),
                 Audience.map());
     }
@@ -92,7 +95,7 @@ public class MapLayerGroupService {
         MapLayerGroup group = new MapLayerGroup();
         apply(group, gisServerId, trimmed, label, sortOrder == null ? nextGroupOrder() : sortOrder, defaultVisible,
                 active, transparent, baseLayer);
-        group.setSideIds(blankToNull(sideIds));
+        group.setSideIds(catalog.normalizeSideIds(sideIds));
         MapLayerGroup saved = groups.save(group);
         replaceMembers(saved, memberInputs);
         audit.record("CREATE", "MapLayerGroup", saved.getId(), "Layer group " + saved.getCode() + " created", Map.of());
@@ -127,7 +130,7 @@ public class MapLayerGroupService {
         }
         apply(group, gisServerId, trimmed, label, sortOrder == null ? group.getSortOrder() : sortOrder, defaultVisible,
                 active, transparent, baseLayer);
-        group.setSideIds(blankToNull(sideIds));
+        group.setSideIds(catalog.normalizeSideIds(sideIds));
         MapLayerGroup saved = groups.save(group);
         if (memberInputs != null) {
             replaceMembers(saved, memberInputs);

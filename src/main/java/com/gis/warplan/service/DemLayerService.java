@@ -44,6 +44,7 @@ public class DemLayerService {
     private final GeoServerConnectionService connections;
     private final GeoServerRestClient geoserver;
     private final MapElevationService elevation;
+    private final Map<Long, CachedVerification> verifications = new java.util.concurrent.ConcurrentHashMap<>();
 
     public DemLayerService(MapLayerRepository layers, GisServerRepository servers, MapCatalogService catalog,
             GeoServerConnectionService connections, GeoServerRestClient geoserver, MapElevationService elevation) {
@@ -58,6 +59,9 @@ public class DemLayerService {
     public record Verification(boolean ok, String message, Long layerId, String label, Double sampleM) {
     }
 
+    private record CachedVerification(java.time.Instant changedAt, Verification result) {
+    }
+
     @Transactional(readOnly = true)
     public Verification verify(Long layerId) {
         if (layerId == null) {
@@ -68,7 +72,15 @@ public class DemLayerService {
             return new Verification(false, "Map layer not found.", layerId, null, null);
         }
         if (!layer.isActive()) {
-            return new Verification(false, "The layer is not active.", layer.getId(), layer.getLabel(), null);
+            return remember(layer, new Verification(false, "The layer is not active.", layer.getId(), layer.getLabel(), null));
+        }
+        if (!MapElevationService.isElevationCandidate(layer)) {
+            return remember(layer, new Verification(false, "Mark this raster as elevation before using it for height.",
+                    layer.getId(), layer.getLabel(), null));
+        }
+        CachedVerification cached = verifications.get(layerId);
+        if (cached != null && layer.getUpdatedAt() != null && layer.getUpdatedAt().equals(cached.changedAt())) {
+            return cached.result();
         }
         GisServer server = servers.findById(layer.getGisServerId()).orElse(null);
         if (server == null || !server.isEnabled() || server.getWmsUrl() == null || server.getWmsUrl().isBlank()) {
@@ -93,7 +105,12 @@ public class DemLayerService {
             return new Verification(false, "This layer did not return a numeric height sample.", layer.getId(),
                     layer.getLabel(), null);
         }
-        return new Verification(true, "This layer returned DEM height data.", layer.getId(), layer.getLabel(), height);
+        return remember(layer, new Verification(true, "This layer returned DEM height data.", layer.getId(), layer.getLabel(), height));
+    }
+
+    private Verification remember(MapLayer layer, Verification result) {
+        verifications.put(layer.getId(), new CachedVerification(layer.getUpdatedAt(), result));
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -108,6 +125,18 @@ public class DemLayerService {
     public List<Map<String, Object>> listVerified() {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (MapLayer layer : layers.findByActiveTrueOrderBySortOrderAscIdAsc()) {
+            if (!MapElevationService.isElevationCandidate(layer)) {
+                continue;
+            }
+            if ("coverage".equals(layer.getLayerKind()) || Boolean.TRUE.equals(layer.getElevationRaster())) {
+                Map<String, Object> stored = new LinkedHashMap<>();
+                stored.put("id", layer.getId());
+                stored.put("code", layer.getCode());
+                stored.put("label", layer.getLabel());
+                stored.put("sampleM", null);
+                rows.add(stored);
+                continue;
+            }
             Verification result = verify(layer.getId());
             if (!result.ok()) {
                 continue;
@@ -136,18 +165,25 @@ public class DemLayerService {
         double south = latitude - padLat;
         double east = longitude + padLon;
         double north = latitude + padLat;
-        String wcs = wcsUrl(server.getWmsUrl());
+        String wcs = com.gis.warplan.service.geoserver.GeoServerServiceAddresses.resolve(server, layer.getWmsLayers()).wcsUrl();
+        if (wcs == null || wcs.isBlank()) {
+            wcs = wcsUrl(server.getWmsUrl());
+        }
         if (wcs == null) {
             return null;
         }
         String join = wcs.contains("?") ? "&" : "?";
+        String coverageId = layer.getWmsLayers();
         String geotiff = wcs + join
                 + "SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage"
-                + "&COVERAGEID=" + encode(layer.getWmsLayers())
+                + "&COVERAGEID=" + encode(coverageId)
                 + "&FORMAT=" + encode("image/tiff")
+                + "&SUBSETTINGCRS=" + encode("http://www.opengis.net/def/crs/EPSG/0/4326")
                 + "&SUBSET=" + encode("Long(" + west + "," + east + ")")
                 + "&SUBSET=" + encode("Lat(" + south + "," + north + ")")
                 + "&SCALESIZE=" + encode("i(" + GRID_SIZE + "),j(" + GRID_SIZE + ")");
+        String nativeCrs = layer.getNativeCrs() == null ? "" : layer.getNativeCrs();
+        String nativeSubset = nativeCoverageUrl(wcs, join, coverageId, nativeCrs, west, south, east, north);
         String arcgrid = wcs + join
                 + "SERVICE=WCS&VERSION=1.0.0&REQUEST=GetCoverage"
                 + "&COVERAGE=" + encode(layer.getWmsLayers())
@@ -157,7 +193,16 @@ public class DemLayerService {
                 + "&FORMAT=ArcGrid";
         try {
             MapViewDefaults view = catalog.getViewDefaults();
-            HeightGrid grid = readCoverage(geotiff, view.isElevationPositiveUp());
+            HeightGrid grid = null;
+            if (!CoverageCrs.geographic(nativeCrs) && nativeSubset != null) {
+                grid = readCoverage(nativeSubset, view.isElevationPositiveUp());
+            }
+            if (grid == null) {
+                grid = readCoverage(geotiff, view.isElevationPositiveUp());
+            }
+            if (grid == null && nativeSubset != null) {
+                grid = readCoverage(nativeSubset, view.isElevationPositiveUp());
+            }
             if (grid == null) {
                 grid = readCoverage(arcgrid, view.isElevationPositiveUp());
             }
@@ -180,6 +225,26 @@ public class DemLayerService {
             return geotiff;
         }
         return ArcGridParser.parse(new String(response.body(), StandardCharsets.UTF_8), positiveUp);
+    }
+
+    static String nativeCoverageUrl(String wcs, String join, String coverageId, String nativeCrs, double west,
+            double south, double east, double north) {
+        String code = CoverageCrs.epsg(nativeCrs);
+        double[] window = CoverageCrs.nativeWindow(nativeCrs, west, south, east, north);
+        if (code.isBlank() || window == null) {
+            return null;
+        }
+        boolean geographic = CoverageCrs.geographic(nativeCrs);
+        String axisX = geographic ? "Long" : "E";
+        String axisY = geographic ? "Lat" : "N";
+        return wcs + join
+                + "SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage"
+                + "&COVERAGEID=" + encode(coverageId)
+                + "&FORMAT=" + encode("image/tiff")
+                + "&SUBSETTINGCRS=" + encode("http://www.opengis.net/def/crs/EPSG/0/" + code)
+                + "&SUBSET=" + encode(axisX + "(" + window[0] + "," + window[2] + ")")
+                + "&SUBSET=" + encode(axisY + "(" + window[1] + "," + window[3] + ")")
+                + "&SCALESIZE=" + encode("i(" + GRID_SIZE + "),j(" + GRID_SIZE + ")");
     }
 
     static String wcsUrl(String wmsUrl) {

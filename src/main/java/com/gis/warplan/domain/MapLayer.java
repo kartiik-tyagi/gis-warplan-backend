@@ -75,6 +75,64 @@ public class MapLayer {
 
     private Double north;
 
+    /** Workspace that owns the GeoServer layer, taken from the qualified name. */
+    @Column(length = 120)
+    private String workspace;
+
+    @Column(length = 255)
+    private String gsTitle;
+
+    @Column(columnDefinition = "text")
+    private String gsAbstract;
+
+    /** vector, coverage, or group. */
+    @Column(length = 32)
+    private String layerKind;
+
+    @Column(length = 255)
+    private String defaultStyle;
+
+    /** Style chosen in Warplan. Blank means the GeoServer default style. */
+    @Column(length = 255)
+    private String styleName;
+
+    @Column(columnDefinition = "text")
+    private String availableStyles;
+
+    @Column(length = 80)
+    private String nativeCrs;
+
+    /** JSON array of {name, type} for vector attributes or raster bands. */
+    @Column(columnDefinition = "text")
+    private String attributesJson;
+
+    @Column(columnDefinition = "text")
+    private String wmtsMatrixSets;
+
+    @Column(columnDefinition = "text")
+    private String wmtsFormats;
+
+    private Boolean wmsAvailable;
+
+    private Boolean wmtsAvailable;
+
+    private Boolean wfsAvailable;
+
+    private Boolean wcsAvailable;
+
+    private Boolean queryable;
+
+    /** Administrator mark that this raster stores elevation. Null means not marked. */
+    private Boolean elevationRaster;
+
+    /** Ground resolution in metres, when GeoServer reports a grid. Finer rasters win when DEMs overlap. */
+    private Double rasterResolutionM;
+
+    private Instant metadataRefreshedAt;
+
+    @Column(length = 500)
+    private String metadataError;
+
     @Column(nullable = false)
     private boolean footprintEnabled = false;
 

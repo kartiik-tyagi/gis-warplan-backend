@@ -50,6 +50,11 @@ public class MapElevationService {
 
     @Transactional(readOnly = true)
     public Sample read(double latitude, double longitude) {
+        return read(latitude, longitude, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Sample read(double latitude, double longitude, Long sideId) {
         if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
             log.warn("map.elevation.rejected lat={} lon={}", latitude, longitude);
             return new Sample(null, null);
@@ -61,16 +66,76 @@ public class MapElevationService {
             log.warn("map.elevation.unavailable reason={}", exception.getMessage());
             return new Sample(null, null);
         }
-        if (view.getElevationLayerId() == null) {
-            return new Sample(null, null);
-        }
-        MapLayer layer = layers.findById(view.getElevationLayerId()).orElse(null);
+        MapLayer layer = chooseLayer(latitude, longitude, view.getElevationLayerId(), sideId);
         GisServer server = layer == null ? null : servers.findById(layer.getGisServerId()).orElse(null);
-        if (layer == null || !layer.isActive() || server == null || !server.isEnabled() || server.getWmsUrl() == null) {
-            log.warn("map.elevation.layer_unavailable id={}", view.getElevationLayerId());
+        if (layer == null || server == null || !server.isEnabled() || server.getWmsUrl() == null) {
             return new Sample(null, null);
         }
         return sampleLayer(layer, server, latitude, longitude, view.getElevationAttribute(), view.isElevationPositiveUp());
+    }
+
+    /** DEM covering the point. The configured elevation layer wins when it covers the point. */
+    public MapLayer chooseLayer(double latitude, double longitude, Long preferredId) {
+        return chooseLayer(latitude, longitude, preferredId, null);
+    }
+
+    public MapLayer chooseLayer(double latitude, double longitude, Long preferredId, Long sideId) {
+        MapLayer preferred = preferredId == null ? null : layers.findById(preferredId).orElse(null);
+        if (preferred != null && preferred.isActive() && covers(preferred, latitude, longitude)
+                && isElevationCandidate(preferred)
+                && MapCatalogService.allowedForSide(preferred.getSideIds(), sideId)) {
+            return preferred;
+        }
+        MapLayer best = null;
+        for (MapLayer layer : layers.findByActiveTrueOrderBySortOrderAscIdAsc()) {
+            if (!isElevationCandidate(layer) || !covers(layer, latitude, longitude)
+                    || !MapCatalogService.allowedForSide(layer.getSideIds(), sideId)) {
+                continue;
+            }
+            if (best == null || finer(layer, best)) {
+                best = layer;
+            }
+        }
+        return best;
+    }
+
+    static boolean isElevationCandidate(MapLayer layer) {
+        if (layer == null || Boolean.FALSE.equals(layer.getElevationRaster())) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(layer.getElevationRaster())) {
+            return true;
+        }
+        if (!"coverage".equals(layer.getLayerKind())) {
+            return false;
+        }
+        String text = ((layer.getWmsLayers() == null ? "" : layer.getWmsLayers()) + " "
+                + (layer.getGsTitle() == null ? "" : layer.getGsTitle()) + " "
+                + (layer.getLabel() == null ? "" : layer.getLabel())).toLowerCase(java.util.Locale.ROOT);
+        return text.contains("dem") || text.contains("elevation") || text.contains("dted") || text.contains("height");
+    }
+
+    static boolean covers(MapLayer layer, double latitude, double longitude) {
+        if (layer.getWest() == null || layer.getSouth() == null || layer.getEast() == null || layer.getNorth() == null) {
+            return true;
+        }
+        return longitude >= layer.getWest() && longitude <= layer.getEast()
+                && latitude >= layer.getSouth() && latitude <= layer.getNorth();
+    }
+
+    private static boolean finer(MapLayer candidate, MapLayer current) {
+        Double left = candidate.getRasterResolutionM();
+        Double right = current.getRasterResolutionM();
+        if (left != null && right != null && !left.equals(right)) {
+            return left < right;
+        }
+        if (left != null && right == null) {
+            return true;
+        }
+        if (left == null && right != null) {
+            return false;
+        }
+        return candidate.getSortOrder() > current.getSortOrder();
     }
 
     public Sample sampleLayer(MapLayer layer, GisServer server, double latitude, double longitude, String attribute,
@@ -78,7 +143,8 @@ public class MapElevationService {
         if (layer == null || server == null || server.getWmsUrl() == null) {
             return new Sample(null, null);
         }
-        Double value = query(server.getWmsUrl(), layer.getWmsLayers(), latitude, longitude, attribute);
+        var addresses = com.gis.warplan.service.geoserver.GeoServerServiceAddresses.resolve(server, layer.getWmsLayers());
+        Double value = query(addresses.wmsUrl(), layer.getWmsLayers(), latitude, longitude, attribute);
         if (value == null) {
             return new Sample(null, null);
         }

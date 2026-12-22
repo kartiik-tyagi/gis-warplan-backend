@@ -40,11 +40,12 @@ public class PublishJobWorker {
     private final GeoServerRestClient client;
     private final WarplanProperties properties;
     private final PublishJobService publishJobs;
+    private final GeoServerLayerMetadataService metadata;
     private final AtomicInteger inflight = new AtomicInteger();
 
     public PublishJobWorker(PublishJobRepository jobs, PublishJobItemRepository items, MapCatalogService catalog,
             MapLayerGroupService groups, GeoServerConnectionService connections, GeoServerRestClient client,
-            WarplanProperties properties, PublishJobService publishJobs) {
+            WarplanProperties properties, PublishJobService publishJobs, GeoServerLayerMetadataService metadata) {
         this.jobs = jobs;
         this.items = items;
         this.catalog = catalog;
@@ -53,6 +54,7 @@ public class PublishJobWorker {
         this.client = client;
         this.properties = properties;
         this.publishJobs = publishJobs;
+        this.metadata = metadata;
     }
 
     @Scheduled(fixedDelay = 2000)
@@ -112,6 +114,12 @@ public class PublishJobWorker {
                     item.setErrorMessage("Layer already exists on GeoServer; skipped.");
                     item.setGsLayerName(qualified);
                     items.save(item);
+                    MapLayer skippedLayer = syncCatalogLayer(job, item, qualified);
+                    metadata.refresh(skippedLayer, catalog.getServer(job.getGisServerId()));
+                    catalog.saveLayer(skippedLayer);
+                    item.setMapLayerId(skippedLayer.getId());
+                    items.save(item);
+                    maybeFinalizeGroup(job, item);
                     cleanupStaged(item);
                     return;
                 }
@@ -166,6 +174,12 @@ public class PublishJobWorker {
 
             item.setStatus(PublishJobItem.PUBLISHING);
             items.save(item);
+            if (!client.layerExists(connection, qualified)
+                    && PublishJobItem.SHAPEFILE_ZIP.equals(item.getSourceType())) {
+                qualified = reconcileShapefileName(connection, job.getWorkspace(), target, item);
+                target = qualified.contains(":") ? qualified.substring(qualified.indexOf(':') + 1) : qualified;
+                item.setTargetLayerName(target);
+            }
             try {
                 GeoServerRestClient.ManualBounds manual = null;
                 if (PublishJob.BBOX_MANUAL.equals(job.getBboxPolicy())) {
@@ -196,6 +210,12 @@ public class PublishJobWorker {
             item.setStatus(PublishJobItem.SYNCING);
             items.save(item);
             MapLayer layer = syncCatalogLayer(job, item, qualified);
+            metadata.refresh(layer, catalog.getServer(job.getGisServerId()));
+            if (item.getStyleName() != null && !item.getStyleName().isBlank()) {
+                catalog.saveLayerPresentation(layer, null, item.getStyleName());
+            } else {
+                catalog.saveLayer(layer);
+            }
             item.setMapLayerId(layer.getId());
             item.setGsLayerName(qualified);
             item.setStatus(PublishJobItem.SUCCEEDED);
@@ -303,7 +323,8 @@ public class PublishJobWorker {
                 item.getGroupCode() == null ? existing.getGroupName() : item.getGroupCode(), qualified,
                 existing.getFormat(), existing.isTransparent(), existing.isBaseLayer(), existing.getSortOrder(),
                 existing.isDefaultVisible(), existing.getDefaultOpacity(), existing.getMinZoom(), existing.getMaxZoom(),
-                existing.getCqlFilter(), existing.getAttribution(), true)).orElseGet(() -> {
+                existing.getCqlFilter(), existing.getAttribution(), true, existing.getSideIds(),
+                existing.getViewParams())).orElseGet(() -> {
                     String code = item.getTargetLayerName().toLowerCase().replaceAll("[^a-z0-9_\\-]+", "-");
                     return catalog.createLayer(job.getGisServerId(), uniqueCode(code), label, item.getGroupCode(),
                             qualified, "image/png", true, false, null, false, BigDecimal.ONE, null,
@@ -321,6 +342,27 @@ public class PublishJobWorker {
             }
             code = base + "-" + i++;
         }
+    }
+
+    private String reconcileShapefileName(Connection connection, String workspace, String target, PublishJobItem item) {
+        List<String> published = client.listFeatureTypes(connection, workspace, target);
+        if (published.isEmpty()) {
+            throw new GeoServerException("GeoServer did not publish a layer from the shapefile.", 502);
+        }
+        String actual = published.get(0);
+        if (!actual.equals(target) && PublishJob.POLICY_RENAME.equals(
+                jobs.findById(item.getJobId()).map(PublishJob::getOverwritePolicy).orElse(PublishJob.POLICY_SKIP))) {
+            actual = uniqueName(connection, workspace, target);
+        }
+        if (!actual.equals(target)) {
+            try {
+                client.renameFeatureType(connection, workspace, target, actual, target);
+                actual = target;
+            } catch (GeoServerException ex) {
+                log.warn("Could not rename shapefile layer {} to {}: {}", actual, target, ex.getMessage());
+            }
+        }
+        return workspace + ":" + actual;
     }
 
     private String uniqueName(Connection connection, String workspace, String base) {
@@ -352,7 +394,7 @@ public class PublishJobWorker {
         if (layerIds.isEmpty()) {
             return;
         }
-        groups.upsertFromPublish(job.getGisServerId(), item.getGroupCode(), item.getGroupCode(), null, layerIds, false);
+        groups.assignLayers(job.getGisServerId(), item.getGroupCode(), layerIds, false);
     }
 
     @Transactional
@@ -386,7 +428,9 @@ public class PublishJobWorker {
             job.setMessage("Completed.");
         }
         jobs.save(job);
-        cleanupJobStaging(jobId);
+        if (!PublishJob.FAILED.equals(job.getStatus()) && !PublishJob.PARTIAL.equals(job.getStatus())) {
+            cleanupJobStaging(jobId);
+        }
         publishJobs.notifyJob(job, "Publish job " + job.getId() + " " + job.getStatus() + ".");
     }
 }

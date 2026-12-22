@@ -225,9 +225,6 @@ public class GeoServerRestClient {
     public void ensurePostgisDatastore(Connection connection, String workspace, String storeName, String host, int port,
             String database, String schema, String user, String password) {
         ensureWorkspace(connection, workspace);
-        if (listDatastores(connection, workspace).stream().anyMatch(storeName::equalsIgnoreCase)) {
-            return;
-        }
         String body = """
                 {"dataStore":{"name":"%s","connectionParameters":{"entry":[
                 {"@key":"host","$":"%s"},
@@ -240,6 +237,11 @@ public class GeoServerRestClient {
                 ]}}}
                 """.formatted(escape(storeName), escape(host), port, escape(database), escape(schema == null ? "public" : schema),
                 escape(user), escape(password));
+        if (listDatastores(connection, workspace).stream().anyMatch(storeName::equalsIgnoreCase)) {
+            exchange(connection, "PUT", "/workspaces/" + enc(workspace) + "/datastores/" + enc(storeName),
+                    "application/json", body.getBytes(StandardCharsets.UTF_8), 200);
+            return;
+        }
         exchange(connection, "POST", "/workspaces/" + enc(workspace) + "/datastores", "application/json",
                 body.getBytes(StandardCharsets.UTF_8), 201);
     }
@@ -309,6 +311,103 @@ public class GeoServerRestClient {
 
     public boolean layerExists(Connection connection, String qualifiedName) {
         return exists(connection, "/layers/" + enc(qualifiedName) + ".json");
+    }
+
+    /** Layer document plus its feature type or coverage. Empty map when GeoServer has no such layer. */
+    public Map<String, Object> layerDocument(Connection connection, String qualifiedName) {
+        JsonNode layer = getJson(connection, "/layers/" + enc(qualifiedName) + ".json").path("layer");
+        if (!layer.isObject()) {
+            throw new GeoServerException("GeoServer has no layer " + qualifiedName + ".", 404);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("name", text(layer, "name"));
+        result.put("type", text(layer, "type"));
+        result.put("defaultStyle", text(layer.path("defaultStyle"), "name"));
+        List<String> styleNames = new ArrayList<>();
+        JsonNode styles = layer.path("styles").path("style");
+        if (styles.isArray()) {
+            for (JsonNode style : styles) {
+                String name = style.isTextual() ? style.asText() : text(style, "name");
+                if (!name.isBlank()) {
+                    styleNames.add(name);
+                }
+            }
+        } else if (styles.isObject()) {
+            String name = text(styles, "name");
+            if (!name.isBlank()) {
+                styleNames.add(name);
+            }
+        }
+        result.put("styles", styleNames);
+        String resourcePath = resourceJsonPath(connection, qualifiedName);
+        JsonNode resource = getJson(connection, resourcePath);
+        boolean coverage = resourcePath.contains("/coverages/");
+        JsonNode body = coverage ? resource.path("coverage") : resource.path("featureType");
+        result.put("coverage", coverage);
+        result.put("title", text(body, "title"));
+        result.put("abstract", text(body, "abstract"));
+        result.put("nativeCrs", firstText(body, "srs", "nativeCRS"));
+        JsonNode box = body.path("latLonBoundingBox");
+        if (box.isObject() && box.path("minx").isNumber()) {
+            result.put("west", box.path("minx").asDouble());
+            result.put("south", box.path("miny").asDouble());
+            result.put("east", box.path("maxx").asDouble());
+            result.put("north", box.path("maxy").asDouble());
+        }
+        List<Map<String, String>> attributes = new ArrayList<>();
+        JsonNode attributeNode = body.path("attributes").path("attribute");
+        if (attributeNode.isArray()) {
+            for (JsonNode attribute : attributeNode) {
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("name", text(attribute, "name"));
+                row.put("type", text(attribute, "binding"));
+                attributes.add(row);
+            }
+        } else if (attributeNode.isObject()) {
+            Map<String, String> row = new LinkedHashMap<>();
+            row.put("name", text(attributeNode, "name"));
+            row.put("type", text(attributeNode, "binding"));
+            attributes.add(row);
+        }
+        JsonNode dimensions = body.path("dimensions").path("coverageDimension");
+        if (dimensions.isArray()) {
+            for (JsonNode dimension : dimensions) {
+                Map<String, String> row = new LinkedHashMap<>();
+                row.put("name", text(dimension, "name"));
+                row.put("type", text(dimension.path("dimensionType"), "name"));
+                attributes.add(row);
+            }
+        }
+        result.put("attributes", attributes);
+        JsonNode grid = body.path("grid");
+        if (grid.isObject()) {
+            JsonNode low = grid.path("range").path("low");
+            JsonNode high = grid.path("range").path("high");
+            JsonNode transform = grid.path("transform");
+            if (low.isTextual() || low.isArray()) {
+                // Resolution is taken from the transform scale when GeoServer reports it.
+            }
+            if (transform.isObject() && transform.path("scaleX").isNumber()) {
+                result.put("scaleX", Math.abs(transform.path("scaleX").asDouble()));
+                result.put("scaleY", Math.abs(transform.path("scaleY").asDouble()));
+            }
+            result.put("gridLow", low.toString());
+            result.put("gridHigh", high.toString());
+        }
+        return result;
+    }
+
+    public List<String> listFeatureTypes(Connection connection, String workspace, String storeName) {
+        JsonNode root = getJson(connection, "/workspaces/" + enc(workspace) + "/datastores/" + enc(storeName)
+                + "/featuretypes.json");
+        return names(root.path("featureTypes").path("featureType"), "name");
+    }
+
+    public void renameFeatureType(Connection connection, String workspace, String storeName, String currentName,
+            String targetName) {
+        String body = "{\"featureType\":{\"name\":\"" + escape(targetName) + "\"}}";
+        exchange(connection, "PUT", "/workspaces/" + enc(workspace) + "/datastores/" + enc(storeName) + "/featuretypes/"
+                + enc(currentName), "application/json", body.getBytes(StandardCharsets.UTF_8), 200);
     }
 
     /** True when GeoServer stores this layer as a raster coverage rather than a vector feature type. */
@@ -725,6 +824,16 @@ public class GeoServerRestClient {
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
         return value.isMissingNode() || value.isNull() ? "" : value.asText("");
+    }
+
+    private static String firstText(JsonNode node, String... fields) {
+        for (String field : fields) {
+            String value = text(node, field);
+            if (!value.isBlank()) {
+                return value;
+            }
+        }
+        return "";
     }
 
     private static String formatBox(JsonNode box) {
