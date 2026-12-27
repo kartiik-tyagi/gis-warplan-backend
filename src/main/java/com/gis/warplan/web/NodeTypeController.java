@@ -50,6 +50,40 @@ public class NodeTypeController {
         return nodeTypes.list().stream().map(NodeTypeResponse::of).toList();
     }
 
+    /** Paged catalogue for the node-type table. Dropdowns keep the unpaged list. */
+    @GetMapping(params = "page")
+    public PageResponse<NodeTypeResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) List<Long> sideIds,
+            @RequestParam(required = false) List<Long> serviceIds,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requirePrincipal();
+        List<NodeTypeResponse> rows = nodeTypes.list().stream()
+                .filter(type -> matchesNodeType(type, q, sideIds, serviceIds))
+                .map(NodeTypeResponse::of)
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
+    private static boolean matchesNodeType(NodeType type, String query, List<Long> sideIds, List<Long> serviceIds) {
+        if (!ListPaging.matches(query, type.getName(), type.getCode())) {
+            return false;
+        }
+        java.util.Map<String, Object> properties = type.getProperties() == null ? java.util.Map.of() : type.getProperties();
+        List<Long> sides = ListPaging.numbers(properties.get("sides"));
+        if (sideIds != null && !sideIds.isEmpty() && !sides.isEmpty()
+                && sideIds.stream().noneMatch(sides::contains)) {
+            return false;
+        }
+        List<Long> services = ListPaging.numbers(properties.get("services"));
+        if (serviceIds != null && !serviceIds.isEmpty() && !services.isEmpty()
+                && serviceIds.stream().noneMatch(services::contains)) {
+            return false;
+        }
+        return true;
+    }
+
     @GetMapping(value = "/export", produces = "text/csv")
     public ResponseEntity<byte[]> export() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_NODE_TYPES);

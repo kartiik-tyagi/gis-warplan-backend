@@ -66,6 +66,20 @@ public class ScenarioController {
         return scenarios.listScenarios().stream().map(ScenarioResponse::of).toList();
     }
 
+    @GetMapping(value = "/scenarios", params = "page")
+    public PageResponse<ScenarioResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Boolean active,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        List<ScenarioResponse> rows = scenarios.listScenarios().stream()
+                .map(ScenarioResponse::of)
+                .filter(row -> active == null || row.active() == active)
+                .filter(row -> ListPaging.matches(q, row.name()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
     /** Clears every active scenario and game (no open exercise). Literal path before {id}. */
     @PostMapping("/scenarios/deactivate")
     public ResponseEntity<Void> deactivate() {
@@ -169,6 +183,21 @@ public class ScenarioController {
     @GetMapping("/scenarios/{scenarioId}/games")
     public List<GameResponse> games(@PathVariable Long scenarioId) {
         return scenarios.listGames(scenarioId).stream().map(GameResponse::of).toList();
+    }
+
+    @GetMapping(value = "/scenarios/{scenarioId}/games", params = "page")
+    public PageResponse<GameResponse> gamesPaged(
+            @PathVariable Long scenarioId,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Boolean active,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        List<GameResponse> rows = scenarios.listGames(scenarioId).stream()
+                .map(GameResponse::of)
+                .filter(row -> active == null || row.active() == active)
+                .filter(row -> ListPaging.matches(q, row.name()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @PostMapping("/scenarios/{scenarioId}/games")

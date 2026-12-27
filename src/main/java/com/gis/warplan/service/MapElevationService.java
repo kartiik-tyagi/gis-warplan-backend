@@ -48,6 +48,39 @@ public class MapElevationService {
     public record Sample(Double meters, String kind) {
     }
 
+    /** Layer and server used for one analysis request, loaded once. */
+    public record LayerContext(MapLayer layer, GisServer server, String attribute, boolean positiveUp) {
+    }
+
+    @Transactional(readOnly = true)
+    public LayerContext configured() {
+        MapViewDefaults view;
+        try {
+            view = catalog.getViewDefaults();
+        } catch (RuntimeException exception) {
+            log.warn("map.elevation.unavailable reason={}", exception.getMessage());
+            return null;
+        }
+        if (view.getElevationLayerId() == null) {
+            return null;
+        }
+        MapLayer layer = layers.findById(view.getElevationLayerId()).orElse(null);
+        GisServer server = layer == null ? null : servers.findById(layer.getGisServerId()).orElse(null);
+        if (layer == null || !layer.isActive() || server == null || !server.isEnabled() || server.getWmsUrl() == null) {
+            log.warn("map.elevation.layer_unavailable id={}", view.getElevationLayerId());
+            return null;
+        }
+        return new LayerContext(layer, server, view.getElevationAttribute(), view.isElevationPositiveUp());
+    }
+
+    public Double heightMeters(LayerContext context, double latitude, double longitude) {
+        if (context == null) {
+            return null;
+        }
+        return heightMeters(sampleLayer(context.layer(), context.server(), latitude, longitude, context.attribute(),
+                context.positiveUp()));
+    }
+
     @Transactional(readOnly = true)
     public Sample read(double latitude, double longitude) {
         if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {

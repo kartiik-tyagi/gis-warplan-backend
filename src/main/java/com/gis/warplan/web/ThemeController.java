@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gis.warplan.domain.FunctionalityCodes;
@@ -45,6 +46,22 @@ public class ThemeController {
     public List<ThemeResponse> list() {
         access.requirePrincipal();
         return themes.list().stream().map(this::toResponse).toList();
+    }
+
+    @GetMapping(params = "page")
+    public PageResponse<ThemeResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String holderKind,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requirePrincipal();
+        List<ThemeResponse> rows = themes.list().stream()
+                .map(this::toResponse)
+                .filter(row -> ListPaging.matches(q, row.name(), row.description(), row.holderName()))
+                .filter(row -> holderKind == null || holderKind.isBlank()
+                        || holderKind.equalsIgnoreCase(row.holderKind()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @GetMapping("/{id}")

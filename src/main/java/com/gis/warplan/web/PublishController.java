@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -84,6 +85,21 @@ public class PublishController {
     public List<JobResponse> listJobs() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         return publish.listJobs().stream().map(job -> JobResponse.of(job, publish.listItems(job.getId()))).toList();
+    }
+
+    @GetMapping(value = "/jobs", params = "page")
+    public PageResponse<JobResponse> listJobsPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        List<JobResponse> rows = publish.listJobs().stream()
+                .map(job -> JobResponse.of(job, publish.listItems(job.getId())))
+                .filter(row -> status == null || status.isBlank() || status.equalsIgnoreCase(row.status()))
+                .filter(row -> ListPaging.matches(q, row.id(), row.workspace(), row.status(), row.message()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @GetMapping("/jobs/{id}")

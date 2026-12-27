@@ -80,24 +80,31 @@ public class DeployCoverageService {
                     grid = null;
                 } else {
                     mode = "terrain";
-                    terrainNote = "Coverage is clipped by DEM terrain from the site height plus antenna height.";
+                    terrainNote = "Filled coverage is the deployed platter clipped by DEM terrain. The dashed outline is the coverage with no terrain.";
                 }
             }
         }
 
         List<Map<String, Object>> rings = new ArrayList<>();
+        List<Map<String, Object>> clearRings = new ArrayList<>();
         if ("radar".equals(kind)) {
             Double maxRange = optional(row.get("maxRangeM"));
             if (maxRange == null || maxRange <= 0) {
                 throw new BadRequestException("This radar has no Max Range.");
             }
             rings.add(ring("maxRange", "Max Range", maxRange, request, antenna, siteGround, grid, mode));
+            clearRings.add(ring("maxRange", "Max Range", maxRange, request, antenna, siteGround, null, "circle"));
         } else {
             addSagwRing(rings, row, "detectionRangeM", "detection", "Detection Range", request, antenna, siteGround, grid,
                     mode);
             addSagwRing(rings, row, "engageRangeM", "engage", "Engagement Range", request, antenna, siteGround, grid,
                     mode);
             addSagwRing(rings, row, "killRangeM", "kill", "Kill Range", request, antenna, siteGround, grid, mode);
+            addSagwRing(clearRings, row, "detectionRangeM", "detection", "Detection Range", request, antenna, siteGround,
+                    null, "circle");
+            addSagwRing(clearRings, row, "engageRangeM", "engage", "Engagement Range", request, antenna, siteGround, null,
+                    "circle");
+            addSagwRing(clearRings, row, "killRangeM", "kill", "Kill Range", request, antenna, siteGround, null, "circle");
             if (rings.isEmpty()) {
                 throw new BadRequestException("This SAGW has no Detection, Engagement, or Kill Range.");
             }
@@ -119,6 +126,7 @@ public class DeployCoverageService {
         body.put("mode", mode);
         body.put("terrainNote", terrainNote);
         body.put("rings", rings);
+        body.put("clearRings", clearRings);
         return body;
     }
 

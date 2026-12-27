@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gis.warplan.domain.Country;
@@ -47,6 +48,21 @@ public class SideController {
     public List<SideResponse> list() {
         access.requirePrincipal();
         return sides.list().stream().map(SideResponse::of).toList();
+    }
+
+    @GetMapping(params = "page")
+    public PageResponse<SideResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String kind,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requirePrincipal();
+        List<SideResponse> rows = sides.list().stream()
+                .map(SideResponse::of)
+                .filter(row -> kind == null || kind.isBlank() || kind.equalsIgnoreCase(row.kind()))
+                .filter(row -> ListPaging.matches(q, row.name(), row.countryLabel(), row.description()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     /** Real-world countries that may be allotted to a side. */

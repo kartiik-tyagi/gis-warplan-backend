@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gis.warplan.domain.FunctionalityCodes;
@@ -47,6 +48,19 @@ public class RoleController {
     public List<RoleResponse> list() {
         access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ROLES, FunctionalityCodes.MANAGE_USERS, FunctionalityCodes.MARK_AS_USER);
         return roles.list().stream().map(RoleResponse::of).toList();
+    }
+
+    @GetMapping(value = "/roles", params = "page")
+    public PageResponse<RoleResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ROLES, FunctionalityCodes.MANAGE_USERS, FunctionalityCodes.MARK_AS_USER);
+        List<RoleResponse> rows = roles.list().stream()
+                .map(RoleResponse::of)
+                .filter(row -> ListPaging.matches(q, row.name(), row.description()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @GetMapping("/roles/{id}")

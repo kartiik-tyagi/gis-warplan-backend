@@ -62,6 +62,15 @@ public class PlayingOrbatController {
                 request.version()));
     }
 
+    @PostMapping("/games/{gameId}/playing-orbats/{id}/sync")
+    public PlayingOrbatResponse sync(@PathVariable Long gameId, @PathVariable Long id,
+            @Valid @RequestBody SyncRequest request) {
+        return PlayingOrbatResponse.of(playingOrbats.syncFromStandard(gameId, id, request.version()));
+    }
+
+    public record SyncRequest(@NotNull Long version) {
+    }
+
     @PatchMapping("/games/{gameId}/playing-orbats/{id}/changes")
     public PlayingOrbatService.ChangeResult changes(@PathVariable Long gameId, @PathVariable Long id,
             @Valid @RequestBody PlayingOrbatChangesRequest request) {

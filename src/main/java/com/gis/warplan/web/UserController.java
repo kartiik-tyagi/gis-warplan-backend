@@ -41,6 +41,24 @@ public class UserController {
         return users.list().stream().map(this::toResponse).toList();
     }
 
+    @GetMapping(params = "page")
+    public PageResponse<UserResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Boolean active,
+            @RequestParam(required = false) Long sideId,
+            @RequestParam(required = false) Long roleId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        List<UserResponse> rows = users.list().stream()
+                .map(this::toResponse)
+                .filter(row -> active == null || row.active() == active)
+                .filter(row -> sideId == null || sideId.equals(row.homeSideId()))
+                .filter(row -> roleId == null || (row.roleIds() != null && row.roleIds().contains(roleId)))
+                .filter(row -> ListPaging.matches(q, row.name()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
     @GetMapping("/{id}")
     public UserResponse get(@PathVariable Long id) {
         return toResponse(users.get(id));

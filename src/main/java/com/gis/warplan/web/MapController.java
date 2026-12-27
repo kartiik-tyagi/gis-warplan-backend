@@ -28,6 +28,7 @@ import com.gis.warplan.service.MapCatalogService;
 import com.gis.warplan.service.MapElevationService;
 import com.gis.warplan.service.MapLayerGroupService;
 import com.gis.warplan.service.MapCatalogService.MapConfigSnapshot;
+import com.gis.warplan.service.TerrainAnalysisService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -49,16 +50,18 @@ public class MapController {
     private final AccessService access;
     private final com.gis.warplan.service.GeoServerConnectionService geoConnections;
     private final DemLayerService dem;
+    private final TerrainAnalysisService terrain;
 
     public MapController(MapCatalogService catalog, MapElevationService elevation, MapLayerGroupService groups,
             AccessService access, com.gis.warplan.service.GeoServerConnectionService geoConnections,
-            DemLayerService dem) {
+            DemLayerService dem, TerrainAnalysisService terrain) {
         this.catalog = catalog;
         this.elevation = elevation;
         this.groups = groups;
         this.access = access;
         this.geoConnections = geoConnections;
         this.dem = dem;
+        this.terrain = terrain;
     }
 
     @GetMapping("/config")
@@ -77,6 +80,21 @@ public class MapController {
     public List<GisServerResponse> listServers() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         return catalog.listServers().stream().map(GisServerResponse::of).toList();
+    }
+
+    @GetMapping(value = "/servers", params = "page")
+    public PageResponse<GisServerResponse> listServersPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Boolean enabled,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        List<GisServerResponse> rows = catalog.listServers().stream()
+                .map(GisServerResponse::of)
+                .filter(row -> enabled == null || row.enabled() == enabled)
+                .filter(row -> ListPaging.matches(q, row.name(), row.code(), row.wmsUrl()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @PostMapping("/servers")
@@ -113,6 +131,24 @@ public class MapController {
     public List<MapLayerResponse> listLayers() {
         access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
         return catalog.listLayers().stream().map(this::layerResponse).toList();
+    }
+
+    @GetMapping(value = "/layers", params = "page")
+    public PageResponse<MapLayerResponse> listLayersPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String groupName,
+            @RequestParam(required = false) Boolean active,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_MAP);
+        List<MapLayerResponse> rows = catalog.listLayers().stream()
+                .map(this::layerResponse)
+                .filter(row -> active == null || row.active() == active)
+                .filter(row -> groupName == null || groupName.isBlank()
+                        || groupName.equalsIgnoreCase(row.groupName() == null ? "" : row.groupName()))
+                .filter(row -> ListPaging.matches(q, row.label(), row.code(), row.groupName(), row.wmsLayers()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @PostMapping("/layers")
@@ -192,6 +228,29 @@ public class MapController {
         access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
         MapElevationService.Sample sample = elevation.read(latitude, longitude);
         return new ElevationResponse(sample.meters(), sample.kind());
+    }
+
+    /** Min and max height inside a drawn area. Ring points are longitude, latitude. */
+    @PostMapping("/elevation/area")
+    public TerrainAnalysisService.AreaHeight elevationArea(@RequestBody AreaHeightRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
+        return terrain.area(request == null ? null : request.ring());
+    }
+
+    /** Height profile between two points. */
+    @PostMapping("/elevation/profile")
+    public TerrainAnalysisService.HeightProfile elevationProfile(@RequestBody ProfileRequest request) {
+        access.requireFunctionality(FunctionalityCodes.MAP_VIEW);
+        if (request == null) {
+            throw new BadRequestException("Choose the two ends of the profile.");
+        }
+        return terrain.profile(request.fromLatitude(), request.fromLongitude(), request.toLatitude(), request.toLongitude());
+    }
+
+    public record AreaHeightRequest(List<double[]> ring) {
+    }
+
+    public record ProfileRequest(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude) {
     }
 
     @GetMapping("/dem-layers")

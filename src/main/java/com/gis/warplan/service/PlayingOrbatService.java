@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -262,6 +263,137 @@ public class PlayingOrbatService {
                 Audience.playingOrbat(saved.getId(), gameId, saved.getSideId()));
         return new ChangeResult(saved.getId(), gameId, saved.getSideId(), saved.getVersion(),
                 applied.changedNodes(), applied.removedIds());
+    }
+
+    /**
+     * Rebuilds a draft playing ORBAT from the current standard ORBAT.
+     * Nodes that still exist keep their playing id and participation hold.
+     * Playing-only nodes stay when their parent is still in the tree.
+     */
+    @Transactional
+    public PlayingOrbat syncFromStandard(Long gameId, Long id, Long version) {
+        access.requireAnyFunctionality(FunctionalityCodes.MANAGE_PLAYING_ORBAT, FunctionalityCodes.MANAGE_ALLIANCE);
+        requireGame(gameId);
+        PlayingOrbat orbat = playingOrbats.lockByIdAndGameId(id, gameId)
+                .orElseThrow(() -> new NotFoundException("Playing ORBAT not found."));
+        if (finalized(orbat.getMetadata())) {
+            throw new ConflictException(
+                    "Re-edit this playing ORBAT before syncing it from the standard ORBAT.");
+        }
+        if (version == null) {
+            throw new BadRequestException("version is required.");
+        }
+        if (!Objects.equals(orbat.getVersion(), version)) {
+            throw new ConflictException("The playing ORBAT was changed by someone else. Reload and try again.");
+        }
+        Side side = orbat.getSideId() == null ? null : sides.findById(orbat.getSideId()).orElse(null);
+        boolean alliance = side != null && SideService.KIND_ALLIANCE.equals(side.getKind());
+        List<Map<String, Object>> current = OrbatSupport.nodesOf(orbat.getOrbatJson());
+        Map<String, Map<String, Object>> existingBySource = new HashMap<>();
+        for (Map<String, Object> node : current) {
+            if (node.get("sourceNodeId") instanceof String source && !source.isBlank()) {
+                existingBySource.putIfAbsent(source, node);
+            }
+        }
+        List<Map<String, Object>> next = new ArrayList<>();
+        if (alliance) {
+            Map<String, Object> root = current.stream()
+                    .filter(node -> node.get("parentId") == null)
+                    .findFirst()
+                    .orElseThrow(() -> new BadRequestException("Alliance ORBAT has no root."));
+            next.add(new LinkedHashMap<>(root));
+            String rootId = String.valueOf(root.get("id"));
+            for (AllianceMember member : allianceMembers.findByAllianceSideId(side.getId())) {
+                Side memberSide = sides.findById(member.getMemberSideId())
+                        .orElseThrow(() -> new BadRequestException("Alliance member side is missing."));
+                StandardOrbat standard = standardOrbat(memberSide);
+                next.addAll(mergeStandard(OrbatSupport.nodesOf(standard.getOrbatJson()), rootId, existingBySource));
+            }
+        } else {
+            if (side == null) {
+                throw new BadRequestException("Playing ORBAT has no side.");
+            }
+            StandardOrbat standard = standardOrbat(side);
+            next.addAll(mergeStandard(OrbatSupport.nodesOf(standard.getOrbatJson()), null, existingBySource));
+        }
+        keepPlayingOnly(current, next);
+        Map<String, Object> document = OrbatSupport.document(next);
+        support.validate(document);
+        List<Map<String, Object>> arsenals = new ArrayList<>();
+        for (StandardOrbat standard : standardOrbats.findAll()) {
+            arsenals.add(standard.getMetadata());
+        }
+        landResources.validateNodesAgainstAllArsenals(document, arsenals);
+        orbat.setOrbatJson(document);
+        access.currentPrincipal().ifPresent(principal -> orbat.setUpdatedBy(principal.userId()));
+        PlayingOrbat saved = playingOrbats.saveAndFlush(orbat);
+        if (!users.findByPlayingOrbatId(saved.getId()).isEmpty()) {
+            assignUsers(saved);
+        }
+        activation.reconcile();
+        audit.record("UPDATE", "PlayingOrbat", saved.getId(),
+                "Playing ORBAT " + saved.getName() + " synced from the standard ORBAT",
+                Map.of("gameId", gameId, "version", saved.getVersion()));
+        realtime.emit(RealtimeEventTypes.PLAYING_ORBAT_UPDATED, "PlayingOrbat", saved.getId(), gameId, saved.getSideId(),
+                saved.getVersion(), "Playing ORBAT " + saved.getName() + " was synced from the standard ORBAT.",
+                Map.of("name", saved.getName(), "status", status(saved.getMetadata())),
+                Audience.playingOrbat(saved.getId(), gameId, saved.getSideId()));
+        return saved;
+    }
+
+    private static List<Map<String, Object>> mergeStandard(List<Map<String, Object>> standardNodes, String rootParent,
+            Map<String, Map<String, Object>> existingBySource) {
+        Map<String, String> ids = new HashMap<>();
+        for (Map<String, Object> node : standardNodes) {
+            String source = String.valueOf(node.get("id"));
+            Map<String, Object> existing = existingBySource.get(source);
+            ids.put(source, existing != null && existing.get("id") instanceof String playingId
+                    ? playingId
+                    : UUID.randomUUID().toString());
+        }
+        List<Map<String, Object>> copies = new ArrayList<>();
+        for (Map<String, Object> node : standardNodes) {
+            String source = String.valueOf(node.get("id"));
+            Map<String, Object> copy = new LinkedHashMap<>(node);
+            copy.put("id", ids.get(source));
+            copy.put("sourceNodeId", source);
+            Object parent = node.get("parentId");
+            copy.put("parentId", parent == null ? rootParent : ids.get(String.valueOf(parent)));
+            Map<String, Object> existing = existingBySource.get(source);
+            if (existing != null && Boolean.TRUE.equals(existing.get(OrbatSupport.PARTICIPATION_HELD))) {
+                copy.put(OrbatSupport.PARTICIPATION_HELD, true);
+            } else {
+                copy.remove(OrbatSupport.PARTICIPATION_HELD);
+            }
+            copies.add(copy);
+        }
+        return copies;
+    }
+
+    private static void keepPlayingOnly(List<Map<String, Object>> current, List<Map<String, Object>> next) {
+        Set<String> kept = new HashSet<>();
+        for (Map<String, Object> node : next) {
+            kept.add(String.valueOf(node.get("id")));
+        }
+        boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (Map<String, Object> node : current) {
+                String id = String.valueOf(node.get("id"));
+                if (kept.contains(id)) {
+                    continue;
+                }
+                if (node.get("sourceNodeId") instanceof String source && !source.isBlank()) {
+                    continue;
+                }
+                Object parent = node.get("parentId");
+                if (parent != null && kept.contains(String.valueOf(parent))) {
+                    next.add(new LinkedHashMap<>(node));
+                    kept.add(id);
+                    grew = true;
+                }
+            }
+        }
     }
 
     @Transactional

@@ -58,6 +58,21 @@ public class EnumController {
                 .toList();
     }
 
+    @GetMapping(params = "page")
+    public PageResponse<EnumListResponse> listsPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requireFunctionality(FunctionalityCodes.MANAGE_ENUMS);
+        List<EnumListResponse> rows = new java.util.ArrayList<>(lists());
+        rows.add(new EnumListResponse("unit-level-type", "Unit Level Type", false, List.of()));
+        rows = rows.stream()
+                .filter(row -> ListPaging.matches(q, row.label(), row.key()))
+                .sorted(java.util.Comparator.comparing(EnumListResponse::label, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
     @GetMapping("/{list}/choices")
     public List<EnumValueResponse> choices(@PathVariable String list, @RequestParam(required = false) Long sideId) {
         UserPrincipal principal = access.requirePrincipal();
@@ -66,10 +81,39 @@ public class EnumController {
                 .map(this::toResponse).toList();
     }
 
+    @GetMapping(value = "/{list}/choices", params = "page")
+    public PageResponse<EnumValueResponse> choicesPaged(
+            @PathVariable String list,
+            @RequestParam(required = false) Long sideId,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        List<EnumValueResponse> rows = choices(list, sideId).stream()
+                .filter(row -> ListPaging.matches(q, row.label(), row.sideName()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
     @GetMapping("/{list}")
     public List<EnumValueResponse> list(@PathVariable String list) {
         requireEnumManage(list);
         return enums.list(enums.requireList(list)).stream().map(this::toResponse).toList();
+    }
+
+    @GetMapping(value = "/{list}", params = "page")
+    public PageResponse<EnumValueResponse> listPaged(
+            @PathVariable String list,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Long sideId,
+            @RequestParam(required = false) Boolean active,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        List<EnumValueResponse> rows = list(list).stream()
+                .filter(row -> sideId == null || sideId.equals(row.sideId()))
+                .filter(row -> active == null || row.active() == active)
+                .filter(row -> ListPaging.matches(q, row.label(), row.sideName()))
+                .toList();
+        return PageResponse.slice(rows, page, size);
     }
 
     @GetMapping("/{list}/{id}")

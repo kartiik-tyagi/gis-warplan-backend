@@ -46,6 +46,30 @@ public class UnitLevelTypeController {
         return unitLevelTypes.list().stream().map(UnitLevelTypeResponse::of).toList();
     }
 
+    @GetMapping(params = "page")
+    public PageResponse<UnitLevelTypeResponse> listPaged(
+            @RequestParam(required = false) String q,
+            @RequestParam(name = "sideIds", required = false) List<Long> sideIds,
+            @RequestParam(name = "services", required = false) List<Long> services,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        access.requirePrincipal();
+        List<UnitLevelTypeResponse> rows = unitLevelTypes.list().stream()
+                .map(UnitLevelTypeResponse::of)
+                .filter(row -> ListPaging.matches(q, row.name()))
+                .filter(row -> overlaps(row.sides(), sideIds))
+                .filter(row -> overlaps(row.services(), services))
+                .toList();
+        return PageResponse.slice(rows, page, size);
+    }
+
+    private static boolean overlaps(List<Long> scope, List<Long> selected) {
+        if (selected == null || selected.isEmpty() || scope == null || scope.isEmpty()) {
+            return true;
+        }
+        return scope.stream().anyMatch(selected::contains);
+    }
+
     /** Levels whose side/service scope overlaps the selection. Repeat params: {@code ?sideIds=1&sideIds=2&services=3}. */
     @GetMapping("/choices")
     public List<UnitLevelTypeResponse> choices(

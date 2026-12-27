@@ -80,6 +80,7 @@ class DeployCoverageTest {
                 "longitude", 77.2)).getBody();
         assertThat(radarPreview.get("mode")).isEqualTo("circle");
         assertThat((List) radarPreview.get("rings")).hasSize(1);
+        assertThat((List) radarPreview.get("clearRings")).hasSize(1);
         assertThat(((Number) radarPreview.get("antennaHeightM")).doubleValue()).isEqualTo(12d);
 
         Map sagwPreview = (Map) call(admin, HttpMethod.POST, "/api/v1/deploy/coverage", Map.of(
@@ -90,6 +91,7 @@ class DeployCoverageTest {
                 "longitude", 77.21)).getBody();
         assertThat(sagwPreview.get("mode")).isEqualTo("circle");
         assertThat((List) sagwPreview.get("rings")).hasSize(3);
+        assertThat((List) sagwPreview.get("clearRings")).hasSize(3);
         assertThat(radarPreview.containsKey("targetHeightM")).isFalse();
         assertThat(sagwPreview.containsKey("targetHeightM")).isFalse();
     }
