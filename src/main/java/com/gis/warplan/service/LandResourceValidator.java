@@ -23,7 +23,10 @@ public class LandResourceValidator {
     private static final Set<String> SPEED_UNITS = Set.of("KMH", "MPS", "KNOT", "MACH");
     private static final List<String> NUMBERS = List.of(
             "detectionRangeM", "engagementRangeM", "speedDayMps", "speedNightMps",
-            "frontageM", "depthM", "aVehicles", "bVehicles", "otherVehicles", "forcePotentialExtra");
+            "frontageM", "depthM", "forcePotentialExtra", "totalVehicles", "totalMinusMc");
+    private static final List<String> COUNTS = List.of(
+            "officers", "jcos", "ors", "aVehicles", "bVehicles", "heavyMotorVehicles",
+            "oneTonVehicles", "threeTonVehicles", "otherVehicles", "mcVehicles");
     private static final Map<String, Set<String>> UNITS = Map.of(
             "detectionRangeUnit", DISTANCE_UNITS,
             "engagementRangeUnit", DISTANCE_UNITS,
@@ -109,6 +112,26 @@ public class LandResourceValidator {
                 throw new BadRequestException(label + ": " + key + " must be zero or more.");
             }
         }
+        for (String key : COUNTS) {
+            Object value = row.get(key);
+            if (value == null || (value instanceof String text && text.isBlank())) {
+                continue;
+            }
+            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue()) || number.doubleValue() < 0
+                    || number.doubleValue() != Math.rint(number.doubleValue())) {
+                throw new BadRequestException(label + ": " + key + " must be a whole number of zero or more.");
+            }
+        }
+        double vehicles = count(row, "aVehicles") + count(row, "bVehicles") + count(row, "heavyMotorVehicles")
+                + count(row, "oneTonVehicles") + count(row, "threeTonVehicles") + count(row, "otherVehicles")
+                + count(row, "mcVehicles");
+        double storedTotal = row.get("totalVehicles") instanceof Number number ? number.doubleValue() : vehicles;
+        double minusMc = row.get("totalMinusMc") instanceof Number number
+                ? number.doubleValue()
+                : storedTotal - count(row, "mcVehicles");
+        if (minusMc > storedTotal || minusMc > vehicles) {
+            throw new BadRequestException(label + ": total minus MC cannot be greater than total vehicle.");
+        }
         for (Map.Entry<String, Set<String>> entry : UNITS.entrySet()) {
             Object value = row.get(entry.getKey());
             if (value == null || String.valueOf(value).isBlank()) {
@@ -144,6 +167,13 @@ public class LandResourceValidator {
                 throw new BadRequestException(label + ": weapon is missing from the arsenal (id " + weaponId + ").");
             }
         }
+    }
+
+    private static double count(Map<?, ?> row, String key) {
+        Object value = row.get(key);
+        return value instanceof Number number && Double.isFinite(number.doubleValue()) && number.doubleValue() > 0
+                ? number.doubleValue()
+                : 0;
     }
 
     private Set<Long> knownTypeIds() {

@@ -325,4 +325,9 @@ public final class EnumEntities {
     @Table(name = "enum_naval_mine_type")
     public static class NavalMineType extends PlainEnum {
     }
+
+    @Entity
+    @Table(name = "enum_air_weapon_target")
+    public static class AirWeaponTarget extends SideEnum {
+    }
 }

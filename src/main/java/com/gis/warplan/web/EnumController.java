@@ -39,6 +39,7 @@ import jakarta.validation.constraints.Size;
 public class EnumController {
 
     private static final String AIR_WEAPON_CATEGORY = "air-weapon-category";
+    private static final String AIR_WEAPON_TARGET = "air-weapon-target";
     private static final String LAND_WEAPON_CATEGORY = "land-weapon-category";
     private static final String NAVAL_WEAPON_CATEGORY = "naval-weapon-category";
 
@@ -140,7 +141,7 @@ public class EnumController {
 
     /** MANAGE_ENUMS, or the service permission for that weapon-category list. */
     private void requireEnumManage(String list) {
-        if (AIR_WEAPON_CATEGORY.equals(list)) {
+        if (AIR_WEAPON_CATEGORY.equals(list) || AIR_WEAPON_TARGET.equals(list)) {
             access.requireAnyFunctionality(FunctionalityCodes.MANAGE_ENUMS, FunctionalityCodes.MANAGE_AIR);
             return;
         }

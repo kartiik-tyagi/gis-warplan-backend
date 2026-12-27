@@ -106,5 +106,19 @@ class LandUnitResourcesTest {
         assertThatThrownBy(() -> validator.validateLandBook(
                 Map.of("std", Map.of("land", Map.of("nodeTypeResources", List.of(unknownType))))))
                 .isInstanceOf(BadRequestException.class);
+
+        Map<String, Object> counted = new LinkedHashMap<>(valid);
+        counted.put("officers", 2);
+        counted.put("aVehicles", 1);
+        counted.put("mcVehicles", 1);
+        counted.put("totalVehicles", 2);
+        counted.put("totalMinusMc", 1);
+        validator.validateLandBook(Map.of("std", Map.of("land", Map.of("nodeTypeResources", List.of(counted)))));
+
+        Map<String, Object> badMinus = new LinkedHashMap<>(counted);
+        badMinus.put("totalMinusMc", 3);
+        assertThatThrownBy(() -> validator.validateLandBook(
+                Map.of("std", Map.of("land", Map.of("nodeTypeResources", List.of(badMinus))))))
+                .isInstanceOf(BadRequestException.class);
     }
 }

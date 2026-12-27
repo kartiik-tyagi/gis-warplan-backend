@@ -110,18 +110,23 @@ public class CatalogueListService {
         if (!"resources".equals(catalogue)) {
             throw new BadRequestException("Unknown land catalogue.");
         }
-        Long landServiceId = forceServiceId("Land");
         Map<String, Object> land = book(metadata, "land");
         Map<String, Object> arsenal = book(metadata, "arsenal");
-        List<Map<String, Object>> rows = new ArrayList<>();
+        Map<Long, NodeType> types = new LinkedHashMap<>();
         for (NodeType type : nodeTypes.list()) {
-            if (!landResourcesChecked(type, landServiceId)) {
+            types.put(type.getId(), type);
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> saved : copyRows(land.get("nodeTypeResources"))) {
+            Long typeId = asLong(saved.get("nodeTypeId"));
+            NodeType type = typeId == null ? null : types.get(typeId);
+            if (type == null) {
                 continue;
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("id", type.getId());
             row.put("name", type.getName());
-            row.put("forcePotential", forcePotential(resourceFor(land, type.getId()), arsenal));
+            row.put("forcePotential", forcePotential(saved, arsenal));
             rows.add(row);
         }
         return rows;
@@ -141,7 +146,12 @@ public class CatalogueListService {
             if (serviceId != null && String.valueOf(serviceId).equals(String.valueOf(weapon.get("service")))) {
                 Map<String, Object> props = weapon.get("props") instanceof Map<?, ?> map ? cast(map) : Map.of();
                 Object potential = props.get("potential");
-                weapon.put("detail", potential == null ? "" : String.valueOf(potential));
+                if ("Air".equals(label)) {
+                    Object warhead = props.get("warheadType");
+                    weapon.put("detail", warhead == null ? "" : String.valueOf(warhead));
+                } else {
+                    weapon.put("detail", potential == null ? "" : String.valueOf(potential));
+                }
                 rows.add(weapon);
             }
         }
@@ -159,30 +169,21 @@ public class CatalogueListService {
         return null;
     }
 
-    private boolean landResourcesChecked(NodeType type, Long landServiceId) {
-        Map<String, Object> properties = type.getProperties() == null ? Map.of() : type.getProperties();
-        List<Long> services = ListPaging.numbers(properties.get("services"));
-        boolean eligible = services.isEmpty() || (landServiceId != null && services.contains(landServiceId));
-        if (!eligible) {
-            return false;
+    private static Long asLong(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
         }
-        Object stored = properties.get("landUnitResources");
-        return stored instanceof Boolean flag ? flag : true;
-    }
-
-    private Map<String, Object> resourceFor(Map<String, Object> land, Long nodeTypeId) {
-        for (Map<String, Object> row : copyRows(land.get("nodeTypeResources"))) {
-            if (String.valueOf(nodeTypeId).equals(String.valueOf(row.get("nodeTypeId")))) {
-                return row;
+        if (value instanceof String text && !text.isBlank()) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
             }
         }
-        return Map.of();
+        return null;
     }
 
     private double forcePotential(Map<String, Object> resources, Map<String, Object> arsenal) {
-        double extra = ListPaging.asDouble(resources.get("forcePotentialExtra") != null
-                ? resources.get("forcePotentialExtra")
-                : resources.get("resourcePotential"));
         double weapons = 0;
         Object raw = resources.get("weapons");
         if (raw instanceof List<?> items) {
@@ -198,7 +199,7 @@ public class CatalogueListService {
                 weapons += weaponPotential(arsenal, line.get("weaponId")) * qty;
             }
         }
-        return weapons + extra;
+        return weapons;
     }
 
     private double weaponPotential(Map<String, Object> arsenal, Object weaponId) {

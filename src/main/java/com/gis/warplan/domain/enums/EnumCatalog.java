@@ -65,6 +65,7 @@ public final class EnumCatalog {
             plain("theatre-wing", "Theatre Wing", EnumEntities.TheatreWingType.class),
             plain("air-weapon-type", "Air Weapon Type", EnumEntities.StandardAirWeaponType.class),
             side("air-weapon-category", "Air Weapon Category", EnumEntities.AirWeaponCategory.class),
+            side("air-weapon-target", "Valid Target", EnumEntities.AirWeaponTarget.class),
             side("land-weapon-category", "Land Weapon Category", EnumEntities.LandWeaponCategory.class),
             side("naval-weapon-category", "Naval Weapon Category", EnumEntities.NavalWeaponCategory.class),
             plain("aircraft-category", "Aircraft Category", EnumEntities.AircraftCategory.class),

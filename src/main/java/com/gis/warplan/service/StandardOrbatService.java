@@ -51,12 +51,15 @@ public class StandardOrbatService {
     private final RootCatalogueService rootCatalogue;
     private final MiscCatalogueValidator miscCatalogues;
     private final LandResourceValidator landResources;
+    private final AirWeaponValidator airWeapons;
 
     public StandardOrbatService(StandardOrbatRepository orbats, SideRepository sides, OrbatSupport support,
             AccessService access, AuditService audit, ObjectMapper objectMapper, DomainEventPublisher realtime,
             ForceServiceLookup forceServices, RootCatalogueService rootCatalogue,
-            MiscCatalogueValidator miscCatalogues, LandResourceValidator landResources) {
+            MiscCatalogueValidator miscCatalogues, LandResourceValidator landResources,
+            AirWeaponValidator airWeapons) {
         this.landResources = landResources;
+        this.airWeapons = airWeapons;
         this.orbats = orbats;
         this.sides = sides;
         this.support = support;
@@ -167,6 +170,9 @@ public class StandardOrbatService {
                 metadata = miscCatalogues.validateMetadata(sideId, metadata);
             }
             validateArsenalServices(metadata);
+            if (!sameJson(mapOf(stdOf(orbat.getMetadata()).get("arsenal")), mapOf(stdOf(metadata).get("arsenal")))) {
+                airWeapons.validateMetadata(sideId, metadata);
+            }
             if (!sameJson(mapOf(stdOf(orbat.getMetadata()).get("land")), mapOf(stdOf(metadata).get("land")))) {
                 landResources.validateLandBook(metadata);
             }
